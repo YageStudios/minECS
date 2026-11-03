@@ -885,6 +885,7 @@ const serializeQueryToBuffer = (query: Query, where: number, wide: boolean) => {
 
 // Reusable scratch buffer: allocated once (and grown on demand) instead of a fresh
 // `maxBytes` allocation per call. The returned buffer is always a trimmed copy.
+const SCRATCH_START = 1 << 18;
 let scratchBuffer: ArrayBuffer | null = null;
 let scratchView: DataView | null = null;
 let scratchBytes: Uint8Array | null = null;
@@ -897,7 +898,9 @@ const setScratch = (buffer: ArrayBuffer) => {
 
 /** Makes sure the scratch buffer holds at least `bytes` bytes (its first use, or a larger `maxBytes`). */
 const getScratch = (bytes: number) => {
-  if (!scratchBuffer || scratchBuffer.byteLength < bytes) setScratch(new ArrayBuffer(bytes));
+  // Every writer reserves its room, so the buffer starts small and grows to what worlds need; a
+  // `maxBytes`-sized buffer up front held 20 MB in every realm that ever serialized.
+  if (!scratchBuffer) setScratch(new ArrayBuffer(Math.min(bytes, SCRATCH_START)));
 };
 
 /**
