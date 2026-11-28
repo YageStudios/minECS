@@ -285,6 +285,7 @@ export const createStore = (schema: any, size: number): Store => {
       [$storeFlattened]: [],
       [$storeSize]: size,
       [$tagStore]: true,
+      [$storeRef]: $store,
       [$storeBase]: () => stores[$store],
     };
     return stores[$store];

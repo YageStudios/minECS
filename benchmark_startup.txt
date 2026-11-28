@@ -2,31 +2,31 @@
   Startup Benchmark (350 components)
 ======================================================================
 
-  createWorld default (1k)                          18.008ms
+  createWorld default (1k)                          13.912ms
     -> 350 components, size=1000
-  createWorld 10k                                   81.948ms
+  createWorld 10k                                   55.680ms
     -> 350 components, size=10000
-  createWorld 50k                                  187.188ms
+  createWorld 50k                                  155.865ms
     -> 350 components, size=50000
-  createWorld + populate 1k ents                    52.234ms
+  createWorld + populate 1k ents                    21.979ms
     -> 350 components registered, 3 added per entity
-  freezeComponentOrder (no-op)                       0.008ms
+  freezeComponentOrder (no-op)                       0.006ms
     -> Already frozen, measures early-return cost
-    createStore: 50 tag components                   0.109ms
-    -> 2.2μs/component
-    createStore: 220 typed components                4.739ms
-    -> 21.5μs/component
-    createStore: 80 mixed components                 0.607ms
-    -> 7.6μs/component
-    createStore: TOTAL (350)                         5.456ms
-    -> 15.6μs/component avg
-    sortComponentQueries (350)                       0.077ms
-    -> 0.2μs/component
-    BREAKDOWN for createWorld (1000)                 5.141ms
+    createStore: 50 tag components                   0.054ms
+    -> 1.1μs/component
+    createStore: 220 typed components                4.812ms
+    -> 21.9μs/component
+    createStore: 80 mixed components                 4.204ms
+    -> 52.6μs/component
+    createStore: TOTAL (350)                         9.070ms
+    -> 25.9μs/component avg
+    sortComponentQueries (350)                       0.104ms
+    -> 0.3μs/component
+    BREAKDOWN for createWorld (1000)                10.261ms
     -> total
-      createStore (all)                              5.340ms
-    -> 103.9% of total
-      sortComponentQueries                           0.035ms
-    -> 0.7% of total
-      registerComponent overhead                    -0.234ms
-    -> -4.6% (bitflags, maps, world init)
+      createStore (all)                              8.899ms
+    -> 86.7% of total
+      sortComponentQueries                           0.048ms
+    -> 0.5% of total
+      registerComponent overhead                     1.314ms
+    -> 12.8% (bitflags, maps, world init)

@@ -31,6 +31,8 @@ describe("createStore", () => {
     expect(store[$tagStore]).toBe(true);
     expect(store[$storeFlattened]).toEqual([]);
     expect(store[$storeSize]).toBe(10);
+    free(store);
+    expect(store[$storeBase]()).toBeUndefined();
   });
 
   test("empty object schema creates tag store", () => {

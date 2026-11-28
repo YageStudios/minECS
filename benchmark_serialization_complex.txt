@@ -1,19 +1,19 @@
 ==================================================================================================
   Complex Serialization Benchmark (350 components)
-  Date: 2026-10-24T08:54:15.800Z
+  Date: 2026-11-28T15:24:02.529Z
 ==================================================================================================
 
-  Complex Serialize [No Delta]                            10.880ms     3.6268ms/op         276 ops/s    285.73KB
+  Complex Serialize [No Delta]                             3.369ms     1.1231ms/op         890 ops/s    285.73KB
     -> Payload 285.73KB
-  Complex Serialize [Delta]                                1.588ms     0.5294ms/op       1,889 ops/s     11.41KB
+  Complex Serialize [Delta]                                7.210ms     2.4033ms/op         416 ops/s     11.41KB
     -> Payload 11.41KB
-  Complex Deserialize [No Delta]                         133.281ms    44.4270ms/op          23 ops/s    285.73KB
+  Complex Deserialize [No Delta]                         113.793ms    37.9311ms/op          26 ops/s    285.73KB
     -> Payload 285.73KB
-  Complex Deserialize [Delta Apply]                        1.486ms     0.1486ms/op       6,731 ops/s     11.41KB
+  Complex Deserialize [Delta Apply]                        1.516ms     0.1516ms/op       6,594 ops/s     11.41KB
     -> Payload 11.41KB
 
 --------------------------------------------------------------------------------------------------
   Total Diff Summary
 --------------------------------------------------------------------------------------------------
-  No Delta TOTAL: 144.161ms, 571.47KB   |   Delta TOTAL: 3.074ms, 22.82KB
-  Diff: -97.9% time, -96.0% size
+  No Delta TOTAL: 117.162ms, 571.47KB   |   Delta TOTAL: 8.726ms, 22.82KB
+  Diff: -92.6% time, -96.0% size
