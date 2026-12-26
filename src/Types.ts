@@ -129,6 +129,8 @@ export type SerializedEntity = {
   };
 };
 
+export type SharedPath = [eid: number, type: string, key: string, ...path: (string | number)[]];
+
 export type SerializedWorld = {
   frame: number;
   entitySparseSet: {
@@ -153,6 +155,7 @@ export type SerializedWorld = {
   entities: SerializedEntity[];
   residual?: SerializedEntity[];
   unset?: [eid: number, type: string, key: string][];
+  shared?: SharedPath[][];
 };
 
 type SchemaStore<T extends Schema> = {

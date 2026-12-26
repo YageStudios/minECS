@@ -201,6 +201,11 @@ export const writeText = (where: number, str: string): number => {
 };
 
 export class Reader {
+  /** Objects read so far, for references to them. */
+  objects: object[] = [];
+  /** Looks up an object the receiving world already holds. */
+  held: ((column: number, eid: number, id: number) => object | undefined) | null = null;
+
   constructor(
     public view: DataView,
     public bytes: Uint8Array,

@@ -10,6 +10,8 @@ import {
   SERIALIZER_MIN_VERSION,
   UNDEFINED_FLAG,
   configInfo,
+  cloneShared,
+  createCloneMemo,
   fastClone,
   getSerialPlan,
   readLatin1,
@@ -17,9 +19,17 @@ import {
 } from "./Serialize";
 import { SparseSet } from "./SparseSet";
 import { $parentArray, resetStore } from "./Storage";
-import type { Query, SerializedEntity, SerializedQuery, SerializedWorld, World, WorldComponent } from "./Types";
+import type {
+  Query,
+  SerializedEntity,
+  SerializedQuery,
+  SerializedWorld,
+  SharedPath,
+  World,
+  WorldComponent,
+} from "./Types";
 import { INDEX_IO, Reader } from "./BinaryIO";
-import { readValue } from "./ValueCodec";
+import { objectsIn, readValue } from "./ValueCodec";
 import { getDirtyBucket, getState, markBucket, resyncDeltaConsumers } from "./DeltaTracking";
 import { componentKeyMap } from "./Component";
 import {
@@ -256,6 +266,14 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
   }
 
   const columns = getSerialPlan(world);
+  // References only point at values this payload does not change, so each value is listed once.
+  const listed = new Map<any, object[]>();
+  reader.held = (pid, eid, id) => {
+    const value = (columns[pid]?.prop as any)?.[eid];
+    let objects = listed.get(value);
+    if (objects === undefined) listed.set(value, (objects = objectsIn(value)));
+    return objects[id];
+  };
   const columnCount = reader.u16();
   for (let c = 0; c < columnCount; c++) {
     const { prop, kind, elementIO, indexIO, indexBytes } = columns[reader.u16()];
@@ -850,6 +868,27 @@ const toArrayLike = (value: any): ArrayLike<number> => {
 
 const denseFromJSON = (dense: number[]) => dense.map((d) => (d === -1 ? null : d)) as number[];
 
+/** Points every path at the object found at the first one. */
+const linkShared = (world: World, paths: SharedPath[]) => {
+  const locate = ([entityId, type, key, ...steps]: SharedPath): { parent: any; step: string | number } | null => {
+    const schema = componentKeyMap.get(type);
+    let parent: any = schema && world.componentMap.get(schema)?.store[key];
+    let step: string | number = entityId;
+    for (const next of steps) {
+      parent = parent?.[step];
+      step = next;
+    }
+    const there = parent !== null && typeof parent === "object" && Object.prototype.hasOwnProperty.call(parent, step);
+    return there ? { parent, step } : null;
+  };
+  const [source, ...others] = paths.map(locate);
+  if (!source) return;
+  const value = source.parent[source.step];
+  others.forEach((place) => {
+    if (place) place.parent[place.step] = value;
+  });
+};
+
 export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) => {
   assertFits(world, serializedWorld.size);
   (world as any)[$staleEntities] = undefined;
@@ -880,6 +919,7 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   const savedQueries = detachComponentQueries(world);
   let created = false;
   try {
+    const memo = serializedWorld.shared ? createCloneMemo() : null;
     const writeComponent = (entityId: number, component: WorldComponent, componentData: any) => {
       Object.keys(componentData).forEach((key) => {
         const column = component.store[key];
@@ -890,7 +930,7 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
           (current as unknown as Float64Array).set(toArrayLike(componentData[key]));
         } else {
           // Cloned, so the payload can be loaded again.
-          column[entityId] = fastClone(componentData[key]);
+          column[entityId] = memo ? cloneShared(componentData[key], memo) : fastClone(componentData[key]);
         }
       });
     };
@@ -912,6 +952,7 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
     serializedWorld.unset?.forEach(([entityId, type, key]) => {
       world.componentMap.get(componentKeyMap.get(type)!)!.store[key][entityId] = undefined;
     });
+    serializedWorld.shared?.forEach((paths) => linkShared(world, paths));
 
     const queryMap = serializedWorld.queryMap;
     const queryData: QueryData[] = (serializedWorld.queryOrder ?? Object.keys(queryMap)).map((name) => {

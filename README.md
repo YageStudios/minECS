@@ -126,6 +126,10 @@ const newWorld = deserializeWorld(buffer);
 A peer that joins from a binary or base64 snapshot continues exactly like the host. JSON text cannot hold
 `NaN`, `Infinity`, `-0`, `Map` or `Set`.
 
+An object held in several places is still one object after a snapshot or a delta. Objects that contain
+themselves work in every format except JSON text. Do not store a component accessor or its fixed-length
+array inside an object, other peers only get a copy.
+
 ### Delta Serialization
 Delta serialization tracks changes to component properties, allowing you to transmit only what has changed since the last sync.
 

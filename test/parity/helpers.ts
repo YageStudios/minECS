@@ -8,7 +8,8 @@ import { applyDelta, deserializeWorld } from "../../src/Deserialize";
 
 // Exact text form of a value: tells apart -0 / 0, NaN / null, undefined / missing and key order.
 // An object that comes up again is shown as `*number`.
-export const show = (value: any): string => {
+export const show = (value: any, seen: Map<object, number> = new Map()): string => {
+  const inner = (v: any) => show(v, seen);
   if (typeof value === "number") return Object.is(value, -0) ? "-0" : String(value);
   if (typeof value === "string") {
     // Code units, so lone surrogates stay visible
@@ -16,17 +17,19 @@ export const show = (value: any): string => {
   }
   if (typeof value === "bigint") return `${value}n`;
   if (value === null || typeof value !== "object") return String(value);
+  if (seen.has(value)) return `*${seen.get(value)}`;
+  seen.set(value, seen.size);
   if (Array.isArray(value)) {
-    return `[${Array.from({ length: value.length }, (_, i) => (i in value ? show(value[i]) : "hole")).join(",")}]`;
+    return `[${Array.from({ length: value.length }, (_, i) => (i in value ? inner(value[i]) : "hole")).join(",")}]`;
   }
-  if (value instanceof Map) return `Map{${[...value].map(([k, v]) => `${show(k)}=>${show(v)}`).join(",")}}`;
-  if (value instanceof Set) return `Set{${[...value].map(show).join(",")}}`;
+  if (value instanceof Map) return `Map{${[...value].map(([k, v]) => `${inner(k)}=>${inner(v)}`).join(",")}}`;
+  if (value instanceof Set) return `Set{${[...value].map(inner).join(",")}}`;
   if (value instanceof Date) return `Date(${value.getTime()})`;
   if (ArrayBuffer.isView(value)) {
-    return `${value.constructor.name}[${Array.from(value as any, show as any).join(",")}]`;
+    return `${value.constructor.name}[${Array.from(value as any, inner).join(",")}]`;
   }
   return `{${Object.keys(value)
-    .map((k) => `${show(k)}:${show(value[k])}`)
+    .map((k) => `${inner(k)}:${inner(value[k])}`)
     .join(",")}}`;
 };
 
@@ -37,6 +40,7 @@ export const dump = (world: World): string[] => {
     `entities ${world.entitySparseSet.dense.join(",")}`,
     `removed ${world.removed.join(",")}`,
   ];
+  const seen = new Map<object, number>();
   world.componentMap.forEach((c, schema) => {
     out.push(`component ${schema.type} g${c.generationId} b${c.bitflag}`);
     const masks = world.entityMasks[c.generationId];
@@ -50,7 +54,10 @@ export const dump = (world: World): string[] => {
         const isDefault = column[$parentArray]
           ? Array.from(value as ArrayLike<number>).every((n) => Object.is(n, 0))
           : value === undefined || Object.is(value, 0);
-        if (!isDefault) out.push(`  ${schema.type}#${column._key ?? i}[${eid}] = ${show(value)}`);
+        if (!isDefault)
+          out.push(
+            `  ${schema.type}#${column._key ?? i}[${eid}] = ${column[$parentArray] ? show(value) : show(value, seen)}`,
+          );
       }
     });
   });

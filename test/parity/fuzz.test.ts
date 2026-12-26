@@ -162,6 +162,43 @@ const objects = (v: number): any =>
     [[], {}, null, Infinity],
   ][Math.abs(v) % 8];
 
+// Shares an object between entities, or edits one in place
+const shareOrEdit = (world: World, eid: number, at: number, v: number) => {
+  const holders = world.entitySparseSet.dense.filter((e) => hasComponent(world, FzData, e));
+  if (!holders.length) return;
+  if (!hasComponent(world, FzData, eid)) eid = holders[at % holders.length];
+  const other = holders[(at >> 5) % holders.length];
+  const data = world(FzData, eid);
+  const from = world(FzData, other);
+  switch ((at >> 2) % 7) {
+    case 0:
+      data.o = from.o;
+      return;
+    case 1:
+      data.list = from.list;
+      return;
+    case 2:
+      data.o = { list: from.list, inner: from.o };
+      return;
+    case 3:
+      data.o = from.o = objects(v);
+      return;
+    case 4:
+      // Ends the sharing without changing a value
+      if (Array.isArray(data.list)) data.list = [...data.list];
+      return;
+    default: {
+      if (Array.isArray(data.list)) data.list.push(v);
+      let o = data.o;
+      if (o && typeof o === "object" && o.inner && typeof o.inner === "object" && v % 2) o = o.inner;
+      if (Array.isArray(o)) o.push(v % 5 ? v : o);
+      else if (o instanceof Map) o.set(v, o.get("é"));
+      else if (o instanceof Set) o.add(v % 5 ? v : data.list);
+      else if (o && typeof o === "object") o.a = v % 5 ? v : o;
+    }
+  }
+};
+
 const commands = (): Command[] =>
   Array.from({ length: 4 }, () => ({
     op: rand(),
@@ -179,6 +216,7 @@ const execute = (world: World, list: Command[]) => {
         const eid = addEntity(world);
         addComponent(world, FzPos, eid, { x: v });
         addComponent(world, all[c], eid);
+        if (at % 2) addComponent(world, FzData, eid);
       }
       continue;
     }
@@ -191,7 +229,8 @@ const execute = (world: World, list: Command[]) => {
     else if (op < 0.86) {
       if (hasComponent(world, FzVec, eid)) world(FzVec, eid).k = v;
     } else if (op < 0.95) {
-      if (hasComponent(world, FzData, eid)) {
+      if (at % 4 > 1) shareOrEdit(world, eid, at, v);
+      else if (hasComponent(world, FzData, eid)) {
         const data = world(FzData, eid);
         data.o = objects(v);
         data.n = v % 3 ? v : null;

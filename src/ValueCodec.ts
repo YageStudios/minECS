@@ -24,6 +24,25 @@ const TYPED = 10;
 const DATE = 11;
 const BIGINT = 12;
 const HOLE = 13;
+/** Reference to an earlier object, as a distance back. */
+const REF = 14;
+/** Reference into a value the receiver already has: column, entity, object number. */
+const HELD = 15;
+
+export type HeldObject = { column: number; eid: number; id: number };
+
+export type ObjectTable = {
+  ids: Map<object, number>;
+  next: number;
+  /** Looks up an object in the values the receiver already has. */
+  held: ((value: object) => HeldObject | null) | null;
+};
+
+export const createObjectTable = (held: ObjectTable["held"] = null): ObjectTable => ({
+  ids: new Map(),
+  next: 0,
+  held,
+});
 
 type BigArray = BigInt64Array | BigUint64Array;
 
@@ -75,7 +94,7 @@ const writeTyped = (where: number, id: number, value: any) => {
 };
 
 /** Writes `value` at `where` and returns the position after it. */
-export const writeValue = (where: number, value: any): number => {
+export const writeValue = (where: number, value: any, table: ObjectTable): number => {
   switch (typeof value) {
     case "number":
       return writeFloat64(writeTag(where, NUMBER), value);
@@ -92,35 +111,62 @@ export const writeValue = (where: number, value: any): number => {
   }
   if (value === null) return writeTag(where, NULL);
 
+  const { ids } = table;
+  const known = ids.get(value);
+  if (known !== undefined) return writeVarint(writeTag(where, REF), table.next - known);
+  const held = table.held && table.held(value);
+  if (held) {
+    ids.set(value, table.next++);
+    where = writeVarint(writeTag(where, HELD), held.column);
+    return writeVarint(writeVarint(where, held.eid), held.id);
+  }
+
   if (Array.isArray(value)) {
     const length = value.length;
+    ids.set(value, table.next++);
     where = writeVarint(writeTag(where, ARRAY), length);
     for (let i = 0; i < length; i++) {
       const item = value[i];
-      where = item === undefined && !(i in value) ? writeTag(where, HOLE) : writeValue(where, item);
+      where = item === undefined && !(i in value) ? writeTag(where, HOLE) : writeValue(where, item, table);
     }
     return where;
   }
   if (value instanceof Map) {
+    ids.set(value, table.next++);
     where = writeVarint(writeTag(where, MAP), value.size);
-    for (const [k, v] of value) where = writeValue(writeValue(where, k), v);
+    for (const [k, v] of value) where = writeValue(writeValue(where, k, table), v, table);
     return where;
   }
   if (value instanceof Set) {
+    ids.set(value, table.next++);
     where = writeVarint(writeTag(where, SET), value.size);
-    for (const item of value) where = writeValue(where, item);
+    for (const item of value) where = writeValue(where, item, table);
     return where;
   }
-  if (value instanceof Date) return writeFloat64(writeTag(where, DATE), value.getTime());
+  if (value instanceof Date) {
+    ids.set(value, table.next++);
+    return writeFloat64(writeTag(where, DATE), value.getTime());
+  }
   if (ArrayBuffer.isView(value)) {
     const id = typedId(value);
-    if (id >= 0) return writeTyped(where, id, value);
+    if (id >= 0) {
+      ids.set(value, table.next++);
+      return writeTyped(where, id, value);
+    }
   }
-  if (typeof value.toJSON === "function") return writeValue(where, value.toJSON());
+  if (typeof value.toJSON === "function") {
+    const result = value.toJSON();
+    where = writeValue(where, result, table);
+    // The object shares its toJSON result's id.
+    const id = ids.get(result);
+    if (id !== undefined) ids.set(value, id);
+    return where;
+  }
 
+  ids.set(value, table.next++);
   const keys = Object.keys(value);
   where = writeVarint(writeTag(where, OBJECT), keys.length);
-  for (let i = 0; i < keys.length; i++) where = writeValue(writeText(where, keys[i]), value[keys[i]]);
+  for (let i = 0; i < keys.length; i++) where = writeValue(writeText(where, keys[i]), value[keys[i]], table);
   return where;
 };
 
@@ -144,10 +190,34 @@ const readTyped = (reader: Reader) => {
   return out;
 };
 
+const keep = <T extends object>(reader: Reader, value: T): T => {
+  reader.objects.push(value);
+  return value;
+};
+
 const readFloat64 = (reader: Reader) => {
   const value = reader.view.getFloat64(reader.where);
   reader.where += 8;
   return value;
+};
+
+/** The objects in a value, in the order `writeValue` numbers them. */
+export const objectsIn = (value: any): object[] => {
+  const seen = new Set<object>();
+  const walk = (v: any) => {
+    if (v === null || typeof v !== "object" || seen.has(v)) return;
+    seen.add(v);
+    if (v instanceof Date || ArrayBuffer.isView(v)) return;
+    if (Array.isArray(v) || v instanceof Set) for (const part of v) walk(part);
+    else if (v instanceof Map) {
+      for (const [key, part] of v) {
+        walk(key);
+        walk(part);
+      }
+    } else for (const key of Object.keys(v)) walk(v[key]);
+  };
+  walk(value);
+  return Array.from(seen);
 };
 
 export const readValue = (reader: Reader): any => {
@@ -168,12 +238,25 @@ export const readValue = (reader: Reader): any => {
     case BIGINT:
       return BigInt(reader.text());
     case DATE:
-      return new Date(readFloat64(reader));
+      return keep(reader, new Date(readFloat64(reader)));
     case TYPED:
-      return readTyped(reader);
+      return keep(reader, readTyped(reader));
+    case REF: {
+      const { objects } = reader;
+      const back = reader.varint();
+      if (back < 1 || back > objects.length) throw new Error("minECS - broken object reference in payload");
+      return objects[objects.length - back];
+    }
+    case HELD: {
+      const column = reader.varint();
+      const eid = reader.varint();
+      const found = reader.held?.(column, eid, reader.varint());
+      if (!found) throw new Error("minECS - delta refers to an object this world does not have; was one skipped?");
+      return keep(reader, found);
+    }
     case ARRAY: {
       const length = reader.varint();
-      const out: any[] = [];
+      const out: any[] = keep(reader, []);
       for (let i = 0; i < length; i++) {
         if (reader.bytes[reader.where] === HOLE) reader.where++;
         else out[i] = readValue(reader);
@@ -183,7 +266,7 @@ export const readValue = (reader: Reader): any => {
     }
     case OBJECT: {
       const count = reader.varint();
-      const out: any = {};
+      const out: any = keep(reader, {});
       for (let i = 0; i < count; i++) {
         const key = reader.text();
         const value = readValue(reader);
@@ -196,7 +279,7 @@ export const readValue = (reader: Reader): any => {
     }
     case MAP: {
       const count = reader.varint();
-      const out = new Map();
+      const out = keep(reader, new Map());
       for (let i = 0; i < count; i++) {
         const key = readValue(reader);
         out.set(key, readValue(reader));
@@ -205,7 +288,7 @@ export const readValue = (reader: Reader): any => {
     }
     case SET: {
       const count = reader.varint();
-      const out = new Set();
+      const out = keep(reader, new Set());
       for (let i = 0; i < count; i++) out.add(readValue(reader));
       return out;
     }
