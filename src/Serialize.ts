@@ -26,6 +26,8 @@ import {
 } from "./DeltaTracking";
 import { $capacity, $serialPlan } from "./Internal";
 import {
+  elementAt,
+  writeElement,
   INDEX_IO,
   getScratch,
   reserve,
@@ -52,7 +54,7 @@ type DeltaShadows = {
   /** Entity list, free list, then members and pending removals per query. Null until a delta has sent them. */
   lists: number[][] | null;
   /** Components and queries as last sent. */
-  layout: string;
+  layout: (string | number)[];
 };
 
 /** An object value as last sent. */
@@ -85,7 +87,7 @@ const createShadows = (): DeltaShadows => ({
   numbers: new Map(),
   values: { columns: new Map(), props: [], pids: [], sent: [], holders: new Map() },
   lists: null,
-  layout: "",
+  layout: [],
 });
 
 // v3: sparse-set indices are rebuilt from `dense` on load (no longer serialized) and the
@@ -335,6 +337,19 @@ export const getSerialPlan = (world: World): ColumnPlan[] => {
   return columns;
 };
 
+const writeIndex = (view: DataView, where: number, value: number, wide: boolean) =>
+  wide ? view.setUint32(where, value) : view.setUint16(where, value);
+
+/** An index up to which `flat` holds only +0, found by comparing whole words. */
+const skipZeros = (flat: NumberArray, end: number): number => {
+  if (flat.byteOffset % 4) return 0;
+  const bytes = flat.BYTES_PER_ELEMENT;
+  const words = new Int32Array(flat.buffer, flat.byteOffset, Math.floor((Math.min(end, flat.length) * bytes) / 4));
+  let i = 0;
+  while (i < words.length && words[i] === 0) i++;
+  return Math.floor((i * 4) / bytes);
+};
+
 const patchCount = (countWhere: number, count: number) => scratchView!.setUint32(countWhere, count);
 
 const isObject = (value: any): value is object => value !== null && typeof value === "object";
@@ -558,7 +573,6 @@ const serializeEntities = (
 ): number => {
   const capacity: number = (world as any)[$capacity] ?? world.size;
   const eidBytes = wide ? 4 : 2;
-  const writeEid = wide ? INDEX_IO.Uint32.write : INDEX_IO.Uint16.write;
   const everything = pending !== null && pending.resync;
   const resend = pending !== null && pending.resend;
   const force = failed || resend;
@@ -581,15 +595,19 @@ const serializeEntities = (
     const countWhere = where;
     where += 4;
     let count = 0;
+    let view = scratchView!;
     for (let i = 0; i < maskCount; i++) {
       const eid = maskIds ? maskIds[i] : i;
       // Generations can be missing or shorter than the capacity after a load.
       const mask = masks === undefined ? 0 : masks[eid] >>> 0;
       if (shadow ? (!force && shadow[eid] === mask) || !isValid(eid) : mask === 0) continue;
       if (shadow) shadow[eid] = mask;
-      reserve(where, eidBytes + 4);
-      writeEid(scratchView!, where, eid);
-      scratchView!.setUint32(where + eidBytes, mask);
+      if (where + eidBytes + 4 > view.byteLength) {
+        reserve(where, eidBytes + 4);
+        view = scratchView!;
+      }
+      writeIndex(view, where, eid, wide);
+      view.setUint32(where + eidBytes, mask);
       where += eidBytes + 4;
       count++;
     }
@@ -634,7 +652,7 @@ const serializeEntities = (
         const type = typeof value;
         if (!sent && (type === "undefined" || type === "function" || type === "symbol")) continue;
         reserve(where, eidBytes);
-        writeEid(scratchView!, where, eid);
+        writeIndex(scratchView!, where, eid, wide);
         where += eidBytes;
         const entry = sent && isObject(value) ? (sent.get(eid) as SentValue) : null;
         if (entry && entry.objects.every((object) => typeof values!.holders.get(object) === "number")) {
@@ -655,55 +673,59 @@ const serializeEntities = (
         if (!shadow) {
           shadow = new (flat.constructor as any)(flat.length) as NumberArray;
           shadows.numbers.set(prop, shadow);
+          if (!pending) {
+            // The first payload: all of it is compared with 0 and remembered.
+            shadow.set(flat.subarray(0, limit * (kind === 2 ? 1 : prop.length ? prop[0].length : 0)));
+            shadow = null;
+          }
         }
       }
-      const elemIO = elementIO!;
-      const elemBytes = elemIO.bytes;
+      const { id, bytes: elemBytes } = elementIO!;
 
       if (kind === 2) {
         const entryBytes = eidBytes + elemBytes;
         let view = scratchView!;
-        for (let i = 0; i < idCount; i++) {
+        for (let i = pending ? 0 : skipZeros(flat, limit); i < idCount; i++) {
           const eid = ids ? ids[i] : i;
-          const value = flat[eid];
-          if ((!force && Object.is(shadow ? shadow[eid] : 0, value)) || (ids && !isValid(eid))) continue;
+          const value = elementAt(flat, eid, id);
+          if ((!force && Object.is(shadow ? elementAt(shadow, eid, id) : 0, value)) || (ids && !isValid(eid))) continue;
           if (shadow) shadow[eid] = value;
           if (where + entryBytes > view.byteLength) {
             reserve(where, entryBytes);
             view = scratchView!;
           }
-          writeEid(view, where, eid);
-          elemIO.write(view, where + eidBytes, value);
+          writeIndex(view, where, eid, wide);
+          writeElement(view, where + eidBytes, value, id);
           where += entryBytes;
           count++;
         }
       } else {
         const length: number = prop.length ? prop[0].length : 0;
-        for (let i = 0; i < idCount; i++) {
+        for (let i = pending || !length ? 0 : Math.floor(skipZeros(flat, limit * length) / length); i < idCount; i++) {
           const eid = ids ? ids[i] : i;
           if (ids && !isValid(eid)) continue;
           const start = eid * length;
           let changed = 0;
           for (let j = start; j < start + length; j++) {
-            if (force || !Object.is(shadow ? shadow[j] : 0, flat[j])) changed++;
+            if (force || !Object.is(shadow ? elementAt(shadow, j, id) : 0, elementAt(flat, j, id))) changed++;
           }
           if (!changed) continue;
           reserve(where, eidBytes);
-          writeEid(scratchView!, where, eid);
+          writeIndex(scratchView!, where, eid, wide);
           where = writeVarint(where + eidBytes, changed);
           reserve(where, changed * (indexBytes + elemBytes));
           const view = scratchView!;
           // All elements in order, or (index, value) pairs.
           const whole = changed === length;
           for (let j = 0; j < length; j++) {
-            const value = flat[start + j];
+            const value = elementAt(flat, start + j, id);
             if (!whole) {
-              if (Object.is(shadow ? shadow[start + j] : 0, value)) continue;
+              if (Object.is(shadow ? elementAt(shadow, start + j, id) : 0, value)) continue;
               indexIO!.write(view, where, j);
               where += indexBytes;
             }
             if (shadow) shadow[start + j] = value;
-            elemIO.write(view, where, value);
+            writeElement(view, where, value, id);
             where += elemBytes;
           }
           count++;
@@ -991,11 +1013,39 @@ const listsOf = (world: World): number[][] => {
   return lists;
 };
 
-const layoutOf = (world: World): string =>
-  JSON.stringify([
-    Array.from(world.componentMap, ([schema, c]) => [schema.type, c.generationId, c.bitflag]),
-    Array.from(world.queryMap, ([name, q]) => [name, q.queryKey, q.masks, q.generations]),
-  ]);
+/** Brings `layout` up to date and returns whether it already was. */
+const isSameLayout = (world: World, layout: (string | number)[]): boolean => {
+  let same = true;
+  let at = 0;
+  const put = (value: string | number) => {
+    if (layout[at] !== value) {
+      layout[at] = value;
+      same = false;
+    }
+    at++;
+  };
+  put(world.componentMap.size);
+  world.componentMap.forEach((c, schema) => {
+    put(schema.type);
+    put(c.generationId);
+    put(c.bitflag);
+  });
+  world.queryMap.forEach((q, name) => {
+    put(name);
+    put(q.queryKey);
+    for (const generation in q.masks) {
+      put(generation);
+      put(q.masks[generation]);
+    }
+    put(q.generations.length);
+    for (let i = 0; i < q.generations.length; i++) put(q.generations[i]);
+  });
+  if (layout.length !== at) {
+    layout.length = at;
+    same = false;
+  }
+  return same;
+};
 
 /**
  * Writes what changed in `list` and updates `sent`: 0 when nothing did, else the length + 1 and runs of
@@ -1019,10 +1069,17 @@ const serializeListPatch = (list: number[], sent: number[], where: number) => {
     }
     where = writeVarint(where, end - i);
     where = writeVarint(where, i - done);
+    reserve(where, (end - i) * 5);
+    const bytes = scratchBytes!;
     for (; i < end; i++) {
       const id = list[i] ?? -1;
       sent[i] = id;
-      where = writeVarint(where, id + 1);
+      let rest = id + 1;
+      while (rest > 127) {
+        bytes[where++] = (rest & 127) | 128;
+        rest >>>= 7;
+      }
+      bytes[where++] = rest;
     }
     done = end;
   }
@@ -1114,11 +1171,10 @@ const serializeWorldToScratch = (
   let patches = false;
   if (!pending) resendDeltaConsumers(world);
   else {
-    const layout = layoutOf(world);
-    patches = !failed && !pending.resend && shadows!.lists !== null && shadows!.layout === layout;
+    const same = isSameLayout(world, shadows!.layout);
+    patches = same && !failed && !pending.resend && shadows!.lists !== null;
     if (!patches) {
       shadows!.lists = listsOf(world).map((list) => Array.from(list, (id) => id ?? -1));
-      shadows!.layout = layout;
     }
   }
   // Ids are below `size` and the cursor is at most `size`, so 16 bits suffice (with 0xffff left free
@@ -1224,7 +1280,8 @@ export function serializeWorld(serializationType: SerialMode, world: World): Ser
     return serializeWorldToBuffer(world);
   } else {
     // Encode straight from the scratch view; no intermediate ArrayBuffer copy.
-    return Base64.fromUint8Array(serializeWorldView(world));
+    const bytes: any = serializeWorldView(world);
+    return bytes.toBase64 ? bytes.toBase64() : Base64.fromUint8Array(bytes);
   }
 }
 

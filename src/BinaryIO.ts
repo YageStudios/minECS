@@ -101,6 +101,58 @@ export const readInto = (values: any, at: number, view: DataView, where: number,
   }
 };
 
+/** Same as `values[at]`, with a separate load for every type, which is much faster for columns of mixed types. */
+export const elementAt = (values: any, at: number, id: number): number => {
+  switch (id) {
+    case 0:
+      return values[at];
+    case 1:
+      return values[at];
+    case 2:
+      return values[at];
+    case 3:
+      return values[at];
+    case 4:
+      return values[at];
+    case 5:
+      return values[at];
+    case 6:
+      return values[at];
+    default:
+      return values[at];
+  }
+};
+
+/** Same as `io.write(view, where, value)`. */
+export const writeElement = (view: DataView, where: number, value: number, id: number) => {
+  switch (id) {
+    case 0:
+      view.setInt8(where, value);
+      return;
+    case 1:
+      view.setUint8(where, value);
+      return;
+    case 2:
+      view.setInt16(where, value);
+      return;
+    case 3:
+      view.setUint16(where, value);
+      return;
+    case 4:
+      view.setInt32(where, value);
+      return;
+    case 5:
+      view.setUint32(where, value);
+      return;
+    case 6:
+      view.setFloat32(where, value);
+      return;
+    case 7:
+      view.setFloat64(where, value);
+      return;
+  }
+};
+
 type TypedArrayConstructor = new (...args: any[]) => ArrayBufferView;
 
 export const TYPED_IO = new Map<TypedArrayConstructor, TypedIO>([
