@@ -19,6 +19,12 @@ class QmLong extends Schema {
   values: number[];
 }
 
+@Component()
+class QmShort extends Schema {
+  @type(["float32", 4])
+  values: number[];
+}
+
 // Puts QmZLast in the second mask generation
 const fillers = Array.from({ length: 32 }, (_, i) => {
   class Filler extends Schema {}
@@ -50,7 +56,7 @@ class QmABSystem extends SystemImpl {
 const queryA = defineQuery([QmA]);
 const queryAB = defineQuery([QmA, QmB]);
 const queryALast = defineQuery([QmA, QmZLast]);
-const all = { components: [QmA, QmB, QmLong, ...fillers, QmZLast], systems: [QmASystem, QmABSystem] };
+const all = { components: [QmA, QmB, QmLong, QmShort, ...fillers, QmZLast], systems: [QmASystem, QmABSystem] };
 
 afterEach(() => {
   onInit = null;
@@ -107,9 +113,33 @@ test("a pending removal of an entity that is not in the query is dropped", () =>
 
 test("long arrays are reset as well", () => {
   const world = createWorld(20, all);
-  const eid = addEntity(world);
-  addComponent(world, QmLong, eid, { values: Array.from({ length: 40 }, (_, i) => i + 1) });
+  const [eid, after] = [addEntity(world), addEntity(world)];
+  const values = Array.from({ length: 40 }, (_, i) => i + 1);
+  addComponent(world, QmLong, eid, { values });
+  addComponent(world, QmLong, after, { values });
   removeComponent(world, QmLong, eid);
   addComponent(world, QmLong, eid);
   expect([...world(QmLong, eid).values]).toEqual(new Array(40).fill(0));
+  expect([...world(QmLong, after).values]).toEqual(values);
+});
+
+test("a short array keeps to its own entity and leaves the rest at zero", () => {
+  const world = createWorld(20, all);
+  const [before, eid, after] = [addEntity(world), addEntity(world), addEntity(world)];
+  const full = Array.from({ length: 4 }, (_, i) => i + 1);
+  for (const id of [before, eid, after]) addComponent(world, QmShort, id, { values: full });
+  removeComponent(world, QmShort, eid);
+  addComponent(world, QmShort, eid, { values: [9, 8] });
+  expect([before, eid, after].map((id) => [...world(QmShort, id).values])).toEqual([full, [9, 8, 0, 0], full]);
+  removeComponent(world, QmShort, eid);
+  addComponent(world, QmShort, eid);
+  expect([before, eid, after].map((id) => [...world(QmShort, id).values])).toEqual([full, [0, 0, 0, 0], full]);
+});
+
+test("an array longer than its column is refused", () => {
+  const world = createWorld(20, all);
+  const [eid, after] = [addEntity(world), addEntity(world)];
+  addComponent(world, QmShort, after, { values: [1, 2, 3, 4] });
+  expect(() => addComponent(world, QmShort, eid, { values: [1, 2, 3, 4, 5] })).toThrow();
+  expect([...world(QmShort, after).values]).toEqual([1, 2, 3, 4]);
 });

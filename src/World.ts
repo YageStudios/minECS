@@ -279,11 +279,14 @@ const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
   return entries;
 };
 
+/** `lengths` has the values per entity of each column, 0 for object columns. */
+type ResetPlan = { columns: any[]; lengths: number[] };
+
 /**
  * Columns addComponent must zero before writing. Scalar typed columns whose schema property has a
  * default are skipped: both the precomputed-defaults path and Ajv (useDefaults) always write them.
  */
-const getResetColumns = (c: WorldComponent): any[] => {
+const getResetColumns = (c: WorldComponent): ResetPlan => {
   const cached = (c as any)[$resetColumns];
   if (cached) return cached;
   const store = c.store as Store;
@@ -297,23 +300,42 @@ const getResetColumns = (c: WorldComponent): any[] => {
     const prop = properties[key];
     if (ArrayBuffer.isView(column) && prop && prop.default !== undefined) covered.add(column);
   }
-  const columns = flattened.filter((column) => !covered.has(column));
-  (c as any)[$resetColumns] = columns;
-  return columns;
+  const plan: ResetPlan = { columns: [], lengths: [] };
+  for (const column of flattened) {
+    if (covered.has(column)) continue;
+    plan.columns.push(column[$parentArray] ?? column);
+    plan.lengths.push(column[$fauxStore] ? 0 : ArrayBuffer.isView(column) ? 1 : column[0].length);
+  }
+  (c as any)[$resetColumns] = plan;
+  return plan;
 };
 
-const resetColumnsFor = (columns: any[], eid: number) => {
+const resetColumnsFor = ({ columns, lengths }: ResetPlan, eid: number) => {
   for (let i = 0; i < columns.length; i++) {
-    const ta = columns[i];
-    if (ta[$fauxStore]) ta[eid] = undefined;
-    else if (ArrayBuffer.isView(ta)) (ta as any)[eid] = 0;
+    const values = columns[i];
+    const length = lengths[i];
+    if (length === 1) values[eid] = 0;
+    else if (length === 0) values[eid] = undefined;
     else {
+      const start = eid * length;
       // Faster than fill() for the short arrays components hold.
-      const values = ta[eid];
-      if (values.length > 32) values.fill(0);
-      else for (let j = 0; j < values.length; j++) values[j] = 0;
+      if (length > 32) values.fill(0, start, start + length);
+      else for (let j = start; j < start + length; j++) values[j] = 0;
     }
   }
+};
+
+/** Same as `column[eid].set(value)`, which is slow for the short arrays components hold. */
+const setValues = (column: any, eid: number, value: any) => {
+  const { length } = value;
+  const size = column[0].length;
+  if (!Array.isArray(value) || length > size || length > 32) {
+    column[eid].set(value);
+    return;
+  }
+  const flat = column[$parentArray];
+  const start = eid * size;
+  for (let i = 0; i < length; i++) flat[start + i] = value[i];
 };
 
 const hasOwnKeys = (obj: object) => {
@@ -512,7 +534,7 @@ export function addComponent<T>(
     for (let i = 0; i < defaults.length; i++) {
       const entry = defaults[i];
       const value = entry[2] ? cloneDefault(entry[1]) : entry[1];
-      if (entry[4]) (entry[3][eid] as Float32Array).set(value);
+      if (entry[4]) setValues(entry[3], eid, value);
       else entry[3][eid] = value;
     }
   } else if (input !== null) {
@@ -522,7 +544,7 @@ export function addComponent<T>(
     for (let i = 0; i < keys.length; i++) {
       const value = input[keys[i]];
       if (value === undefined && (sub[i] || !hasOwn.call(input, keys[i]))) continue;
-      if (sub[i]) (cols[i][eid] as Float32Array).set(value);
+      if (sub[i]) setValues(cols[i], eid, value);
       else cols[i][eid] = value;
     }
   }
