@@ -610,7 +610,7 @@ const serializeEntities = (
   for (let pid = 0; pid < columns.length; pid++) {
     const { prop, kind, elementIO, indexIO, indexBytes } = columns[pid];
     if (kind === 0) continue;
-    let ids: number[] | null = null;
+    let ids: ArrayLike<number> | null = null;
     if (kind === 3) {
       if (changedValues) ids = Array.from(changedValues[values!.columns.get(prop)!] ?? []);
     } else if (pending && !everything) {
@@ -662,13 +662,16 @@ const serializeEntities = (
 
       if (kind === 2) {
         const entryBytes = eidBytes + elemBytes;
+        let view = scratchView!;
         for (let i = 0; i < idCount; i++) {
           const eid = ids ? ids[i] : i;
           const value = flat[eid];
           if ((!force && Object.is(shadow ? shadow[eid] : 0, value)) || (ids && !isValid(eid))) continue;
           if (shadow) shadow[eid] = value;
-          reserve(where, entryBytes);
-          const view = scratchView!;
+          if (where + entryBytes > view.byteLength) {
+            reserve(where, entryBytes);
+            view = scratchView!;
+          }
           writeEid(view, where, eid);
           elemIO.write(view, where + eidBytes, value);
           where += entryBytes;
@@ -1004,6 +1007,8 @@ const serializeListPatch = (list: number[], sent: number[], where: number) => {
   const differs = (i: number) => i >= common || sent[i] !== (list[i] ?? -1);
   let done = -1;
   for (let i = 0; i < length; i++) {
+    while (i < common && sent[i] === list[i]) i++;
+    if (i === length) break;
     if (!differs(i)) continue;
     let end = i + 1;
     // Short gaps cost less than a new run.

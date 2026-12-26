@@ -133,11 +133,11 @@ describe("DeltaTracking overflow branches", () => {
 
     const bucket = getState(world)!.dirtyProps.get(prop)!;
     bucket.epoch = -1;
-    bucket.ids.push(eid);
+    markDeltaDirty(world, prop, eid);
 
     clearDeltaDirtyTracking(world);
 
-    expect(bucket.ids.length).toBe(0);
+    expect(bucket.count).toBe(0);
     expect(bucket.epoch).toBe(1);
     expect(bucket.marks[eid]).toBe(0);
   });
@@ -155,7 +155,7 @@ describe("DeltaTracking overflow branches", () => {
     bucket.epoch = -1;
 
     const consumed = consumeDeltaDirtyTracking(world);
-    expect(consumed.get(prop)).toEqual([eid]);
+    expect([...consumed.get(prop)!]).toEqual([eid]);
     expect(bucket.epoch).toBe(1);
     expect(bucket.marks[eid]).toBe(0);
   });
@@ -372,15 +372,15 @@ describe("World delta tracking and query-system edge branches", () => {
 
     const dirtyAfterAdd = consumeDeltaDirtyTracking(world);
     const scalarProp = world(GapDeltaScalar).store[$storeFlattened][0] as Store;
-    expect(dirtyAfterAdd.get(scalarProp)).toEqual([eid]);
-    expect(dirtyAfterAdd.get(world(GapDeltaTag).store)).toEqual([eid]);
+    expect([...dirtyAfterAdd.get(scalarProp)!]).toEqual([eid]);
+    expect([...dirtyAfterAdd.get(world(GapDeltaTag).store)!]).toEqual([eid]);
 
     removeComponent(world, GapDeltaScalar, eid);
     removeComponent(world, GapDeltaTag, eid);
 
     const dirtyAfterRemove = consumeDeltaDirtyTracking(world);
-    expect(dirtyAfterRemove.get(scalarProp)).toEqual([eid]);
-    expect(dirtyAfterRemove.get(world(GapDeltaTag).store)).toEqual([eid]);
+    expect([...dirtyAfterRemove.get(scalarProp)!]).toEqual([eid]);
+    expect([...dirtyAfterRemove.get(world(GapDeltaTag).store)!]).toEqual([eid]);
   });
 
   test("addComponent cleanup path runs when stale query membership no longer matches", () => {

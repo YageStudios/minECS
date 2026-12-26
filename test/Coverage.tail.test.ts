@@ -157,10 +157,10 @@ describe("DeltaTracking remaining coverage", () => {
     const state = getState(world);
     expect(state).toBeDefined();
     const bucket = state!.dirtyProps.get(prop)!;
-    expect(bucket.ids).toEqual([2]);
+    expect([...bucket.ids.subarray(0, bucket.count)]).toEqual([2]);
 
     clearDeltaDirtyTracking(world);
-    expect(bucket.ids).toEqual([]);
+    expect(bucket.count).toBe(0);
 
     const consumed = consumeDeltaDirtyTracking(world);
     expect(consumed.size).toBe(0);

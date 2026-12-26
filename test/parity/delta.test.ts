@@ -461,4 +461,19 @@ describe("delta: several serializers and reloaded worlds", () => {
     expect(hasComponent(replica, DtTag, 39)).toBe(true);
     expect(hasComponent(replica, DtPos, late)).toBe(true);
   });
+
+  test("hundreds of changes in one frame", () => {
+    const world = setup(1000);
+    const { sync, replica } = link(world);
+    sync();
+    const ids = Array.from({ length: 500 }, (_, i) => spawn(world, i));
+    sync();
+    for (const eid of ids) {
+      world(DtPos, eid).x += 1000;
+      if (eid % 2) addComponent(world, DtTag, eid);
+    }
+    sync();
+    expect(ids.map((eid) => replica(DtPos, eid).x)).toEqual(ids.map((_, i) => i + 1000));
+    expect(ids.map((eid) => hasComponent(replica, DtTag, eid))).toEqual(ids.map((eid) => eid % 2 === 1));
+  });
 });
