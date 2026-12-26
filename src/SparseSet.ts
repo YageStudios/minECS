@@ -94,9 +94,10 @@ export class SparseSetImpl {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   reset(altDense?: number[], altSparse?: ArrayLike<number>) {
     const dense = this.dense;
-    dense.length = 0;
-    if (altDense) {
+    if (!altDense || altDense === dense) dense.length = 0;
+    else {
       const length = altDense.length;
+      if (dense.length > length) dense.length = length;
       let max = -1;
       for (let i = 0; i < length; i++) {
         const val = altDense[i];
@@ -106,7 +107,7 @@ export class SparseSetImpl {
       const sparse = this.sparse;
       for (let i = 0; i < length; i++) {
         const val = altDense[i];
-        dense.push(val);
+        dense[i] = val;
         if (val >>> 0 === val) sparse[val] = i;
         else this.setIndex(val, i);
       }

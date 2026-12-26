@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { Component, type } from "../../src/Decorators";
 import { Schema } from "../../src/Schema";
 import { defineQuery } from "../../src/Query";
@@ -7,6 +7,7 @@ import { SerialMode, type World } from "../../src/Types";
 import { addComponent, addEntity, createWorld, hasComponent, removeComponent, removeEntity } from "../../src/World";
 import { createDeltaSerializer, serializeWorld } from "../../src/Serialize";
 import { applyDelta, deserializeWorld } from "../../src/Deserialize";
+import { readLatin1 } from "../../src/BinaryIO";
 import { dump, expectSame, join, link, SNAPSHOT_MODES } from "./helpers";
 
 @Component()
@@ -232,5 +233,77 @@ describe("misuse and failures", () => {
     sync();
     addComponent(host, LdPos, eid, undefined, false);
     sync();
+  });
+});
+
+describe("values and text", () => {
+  const native = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64");
+  afterEach(() => {
+    if (native) Object.defineProperty(Uint8Array, "fromBase64", native);
+    else delete (Uint8Array as any).fromBase64;
+  });
+
+  test.each(["native", "missing", "strict"])("base64 text in any spelling (%s decoder)", (decoder) => {
+    if (decoder === "missing") delete (Uint8Array as any).fromBase64;
+    if (decoder === "strict") {
+      const fromBase64 = () => {
+        throw new SyntaxError("not base64");
+      };
+      Object.defineProperty(Uint8Array, "fromBase64", { value: fromBase64, configurable: true });
+    }
+    const host = createWorld(32);
+    for (let i = 0; i < 9; i++) {
+      const eid = addEntity(host);
+      addComponent(host, LdPos, eid, { x: -1 / (i + 3), v: [i, -i, 0.1] });
+      addComponent(host, LdData, eid, { o: { text: "\u00ff\u00fe?>".repeat(i) } });
+      const text = serializeWorld(SerialMode.BASE64, host);
+      const half = text.length >> 1;
+      for (const spelling of [
+        text,
+        text.replace(/=/g, ""),
+        text.replace(/\+/g, "-").replace(/\//g, "_"),
+        `${text.slice(0, half)}\n \t${text.slice(half)}`,
+        `${text.slice(0, half)}!${text.slice(half)}`,
+      ]) {
+        expectSame(deserializeWorld(spelling, createWorld(32)), host);
+      }
+    }
+  });
+
+  test.each([0, 1, 63, 64, 65, 8192, 8193])("text of %i characters", (length) => {
+    const text = Array.from({ length }, (_, i) => String.fromCharCode((i * 7) % 256)).join("");
+    const host = createWorld(32);
+    const eid = addEntity(host);
+    addComponent(host, LdData, eid, { o: { text, last: 1 } });
+    for (const mode of SNAPSHOT_MODES) {
+      expect(join(host, mode)(LdData, eid).o).toEqual({ text, last: 1 });
+    }
+  });
+
+  test("text cut off by the end of the payload", () => {
+    const bytes = new Uint8Array([97, 98, 99]);
+    expect(readLatin1(bytes, 0, 3)).toBe("abc");
+    expect(readLatin1(bytes, 1, 5)).toBe("bc");
+    expect(readLatin1(bytes, 1, 100)).toBe("bc");
+  });
+
+  test.each([32, 70000])("a missing id in a query list of a world of size %i", (size) => {
+    const host = createWorld(size);
+    const eid = addEntity(host);
+    addComponent(host, LdZed, eid);
+    host.queryMap.get("LdZed")!.reset([eid, -1]);
+    const peer = deserializeWorld(serializeWorld(SerialMode.BINARY, host), createWorld(size));
+    expect([...peer.queryMap.get("LdZed")!.dense]).toEqual([eid, -1]);
+  });
+
+  test("holes in arrays", () => {
+    const holes: any[] = [undefined, 1, 2];
+    delete holes[1];
+    holes.length = 6;
+    const host = createWorld(32);
+    const eid = addEntity(host);
+    addComponent(host, LdData, eid);
+    host(LdData, eid).o = [holes, new Array(3), [], [1]];
+    expectSame(deserializeWorld(serializeWorld(SerialMode.BINARY, host), createWorld(32)), host);
   });
 });

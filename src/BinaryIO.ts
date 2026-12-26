@@ -8,57 +8,98 @@
  ****************************************************/
 
 export type TypedIO = {
+  /** Which case of `readInto` handles this type. */
+  id: number;
   bytes: number;
   write: (view: DataView, where: number, value: number) => void;
   read: (view: DataView, where: number) => number;
 };
 
 const io = (
+  id: number,
   bytes: number,
   write: (view: DataView, where: number, value: number) => void,
   read: (view: DataView, where: number) => number,
-): TypedIO => ({ bytes, write, read });
+): TypedIO => ({ id, bytes, write, read });
 
 const Int8IO = io(
+  0,
   1,
   (v, w, x) => v.setInt8(w, x),
   (v, w) => v.getInt8(w),
 );
 const Uint8IO = io(
   1,
+  1,
   (v, w, x) => v.setUint8(w, x),
   (v, w) => v.getUint8(w),
 );
 const Int16IO = io(
   2,
+  2,
   (v, w, x) => v.setInt16(w, x),
   (v, w) => v.getInt16(w),
 );
 const Uint16IO = io(
+  3,
   2,
   (v, w, x) => v.setUint16(w, x),
   (v, w) => v.getUint16(w),
 );
 const Int32IO = io(
   4,
+  4,
   (v, w, x) => v.setInt32(w, x),
   (v, w) => v.getInt32(w),
 );
 const Uint32IO = io(
+  5,
   4,
   (v, w, x) => v.setUint32(w, x),
   (v, w) => v.getUint32(w),
 );
 const Float32IO = io(
+  6,
   4,
   (v, w, x) => v.setFloat32(w, x),
   (v, w) => v.getFloat32(w),
 );
 const Float64IO = io(
+  7,
   8,
   (v, w, x) => v.setFloat64(w, x),
   (v, w) => v.getFloat64(w),
 );
+
+/** Same as `values[at] = io.read(view, where)`, with a separate store for every type, which loads much faster. */
+export const readInto = (values: any, at: number, view: DataView, where: number, id: number) => {
+  switch (id) {
+    case 0:
+      values[at] = view.getInt8(where);
+      return;
+    case 1:
+      values[at] = view.getUint8(where);
+      return;
+    case 2:
+      values[at] = view.getInt16(where);
+      return;
+    case 3:
+      values[at] = view.getUint16(where);
+      return;
+    case 4:
+      values[at] = view.getInt32(where);
+      return;
+    case 5:
+      values[at] = view.getUint32(where);
+      return;
+    case 6:
+      values[at] = view.getFloat32(where);
+      return;
+    case 7:
+      values[at] = view.getFloat64(where);
+      return;
+  }
+};
 
 type TypedArrayConstructor = new (...args: any[]) => ArrayBufferView;
 
@@ -94,6 +135,7 @@ export const typedIOFor = (arr: ArrayBufferView): TypedIO => {
  ****************************************************/
 
 const LATIN1_CHUNK = 8192;
+const SHORT_TEXT = 64;
 
 export const writeLatin1 = (bytes: Uint8Array, where: number, str: string) => {
   const length = str.length;
@@ -107,6 +149,12 @@ export const writeLatin1 = (bytes: Uint8Array, where: number, str: string) => {
 };
 
 export const readLatin1 = (bytes: Uint8Array, where: number, length: number): string => {
+  if (length <= SHORT_TEXT && where + length <= bytes.length) {
+    // A plain array is about twice as fast as a subarray here.
+    const units: number[] = new Array(length);
+    for (let i = 0; i < length; i++) units[i] = bytes[where + i];
+    return String.fromCharCode.apply(null, units);
+  }
   if (length <= LATIN1_CHUNK) {
     return String.fromCharCode.apply(null, bytes.subarray(where, where + length) as unknown as number[]);
   }

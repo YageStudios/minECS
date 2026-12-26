@@ -261,7 +261,8 @@ export const readValue = (reader: Reader): any => {
         if (reader.bytes[reader.where] === HOLE) reader.where++;
         else out[i] = readValue(reader);
       }
-      out.length = length;
+      // Holes at the end. Setting the length is slow, even to the same value.
+      if (out.length !== length) out.length = length;
       return out;
     }
     case OBJECT: {

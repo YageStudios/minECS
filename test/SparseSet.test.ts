@@ -68,6 +68,20 @@ describe("SparseSet", () => {
     expect(set.has(1)).toBe(false);
   });
 
+  test("reset to longer, shorter and its own list", () => {
+    const set = SparseSet(4);
+    for (const list of [[1, 2, 3], [9, 3, 40, 2, 7], [7, 9], [], [5]]) {
+      set.reset(list);
+      expect([...set.dense]).toEqual(list);
+      expect(set.dense).not.toBe(list);
+      list.forEach((id, i) => expect(set.sparse[id]).toBe(i));
+      for (let id = 0; id < 50; id++) expect([id, set.has(id)]).toEqual([id, list.includes(id)]);
+    }
+    set.reset(set.dense);
+    expect(set.dense.length).toBe(0);
+    expect(set.has(5)).toBe(false);
+  });
+
   test("sync gives the same set as reset", () => {
     const lists = [[1, 2, 3], [1, 2, 3, 9], [3, 2], [], [5, 5], [5], [40, 5, 1]];
     const synced = SparseSet(4);

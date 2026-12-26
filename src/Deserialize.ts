@@ -28,7 +28,7 @@ import type {
   World,
   WorldComponent,
 } from "./Types";
-import { INDEX_IO, Reader } from "./BinaryIO";
+import { readInto, INDEX_IO, Reader } from "./BinaryIO";
 import { objectsIn, readValue } from "./ValueCodec";
 import { getDirtyBucket, getState, markBucket, resyncDeltaConsumers } from "./DeltaTracking";
 import { componentKeyMap } from "./Component";
@@ -245,8 +245,7 @@ const deserializeLegacyEntities = (world: World, where: number, view: DataView, 
 const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelta: boolean) => {
   const { view } = reader;
   const capacity = getWorldCapacity(world);
-  const eidIO = wide ? INDEX_IO.Uint32 : INDEX_IO.Uint16;
-  const eidBytes = eidIO.bytes;
+  const eidBytes = wide ? 4 : 2;
   // Loaded changes are passed on to this world's own delta serializers.
   const tracking = isDelta ? getState(world) : undefined;
 
@@ -257,7 +256,7 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
     const count = reader.u32();
     let where = reader.where;
     for (let i = 0; i < count; i++) {
-      const eid = eidIO.read(view, where);
+      const eid = readIndex(view, where, wide);
       masks[eid] = view.getUint32(where + eidBytes);
       where += eidBytes + 4;
       if (tracking) markBucket(tracking.entities, eid);
@@ -281,7 +280,7 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
     const bucket = tracking ? getDirtyBucket(tracking, world, prop) : null;
     if (kind === 3) {
       for (let i = 0; i < count; i++) {
-        const eid = eidIO.read(view, reader.where);
+        const eid = readIndex(view, reader.where, wide);
         reader.where += eidBytes;
         const value = readValue(reader);
         if (eid >= capacity) continue;
@@ -289,21 +288,21 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
         if (bucket) markBucket(bucket, eid);
       }
     } else if (kind === 2) {
-      const elemIO = elementIO!;
+      const { id, bytes } = elementIO!;
       let where = reader.where;
       for (let i = 0; i < count; i++) {
-        const eid = eidIO.read(view, where);
-        prop[eid] = elemIO.read(view, where + eidBytes);
-        where += eidBytes + elemIO.bytes;
+        const eid = readIndex(view, where, wide);
+        readInto(prop, eid, view, where + eidBytes, id);
+        where += eidBytes + bytes;
         if (bucket && eid < capacity) markBucket(bucket, eid);
       }
       reader.where = where;
     } else {
       const flat = (prop as any)[$parentArray];
       const length: number = prop[0].length;
-      const elemIO = elementIO!;
+      const { id, bytes } = elementIO!;
       for (let i = 0; i < count; i++) {
-        const eid = eidIO.read(view, reader.where);
+        const eid = readIndex(view, reader.where, wide);
         reader.where += eidBytes;
         const start = eid * length;
         const changed = reader.varint();
@@ -315,8 +314,8 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
             index = indexIO!.read(view, where);
             where += indexBytes;
           }
-          flat[start + index] = elemIO.read(view, where);
-          where += elemIO.bytes;
+          readInto(flat, start + index, view, where, id);
+          where += bytes;
         }
         reader.where = where;
         if (bucket && eid < capacity) markBucket(bucket, eid);
@@ -331,16 +330,21 @@ const readIndex = (view: DataView, where: number, wide: boolean) =>
 
 const readDenseFromBuffer = (where: number, view: DataView, wide: boolean): [number, number[]] => {
   const step = wide ? 4 : 2;
-  const missing = wide ? 0xffffffff : 0xffff;
   const denseLength = readIndex(view, where, wide);
   where += step;
   const dense: number[] = new Array(denseLength);
-  for (let i = 0; i < denseLength; i++) {
-    const value = readIndex(view, where, wide);
-    dense[i] = value === missing ? -1 : value;
-    where += step;
+  if (wide) {
+    for (let i = 0; i < denseLength; i++) {
+      const value = view.getUint32(where + i * 4);
+      dense[i] = value === 0xffffffff ? -1 : value;
+    }
+  } else {
+    for (let i = 0; i < denseLength; i++) {
+      const value = view.getUint16(where + i * 2);
+      dense[i] = value === 0xffff ? -1 : value;
+    }
   }
-  return [where, dense];
+  return [where + denseLength * step, dense];
 };
 
 const deserializeString = (where: number, view: DataView, bytes: Uint8Array): [number, string] => {
@@ -1015,8 +1019,11 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   try {
     const memo = serializedWorld.shared ? createCloneMemo() : null;
     const writeComponent = (entityId: number, component: WorldComponent, componentData: any) => {
-      Object.keys(componentData).forEach((key) => {
-        const column = component.store[key];
+      const { store } = component;
+      const keys = Object.keys(componentData);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const column = store[key];
         const current = column[entityId];
         if (ArrayBuffer.isView(current)) {
           // Fixed-length array: copy into the column's own view. Through JSON text a typed array
@@ -1026,16 +1033,18 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
           // Cloned, so the payload can be loaded again.
           column[entityId] = memo ? cloneShared(componentData[key], memo) : fastClone(componentData[key]);
         }
-      });
+      }
     };
     const eachComponent = (
       entities: SerializedEntity[],
       apply: (entityId: number, component: WorldComponent, componentData: any) => void,
     ) => {
       entities.forEach(({ entityId, components }) => {
-        Object.keys(components).forEach((type) => {
+        const types = Object.keys(components);
+        for (let i = 0; i < types.length; i++) {
+          const type = types[i];
           apply(entityId, world.componentMap.get(componentKeyMap.get(type)!)!, components[type]);
-        });
+        }
       });
     };
     eachComponent(serializedWorld.entities, (entityId, component, componentData) => {
@@ -1078,6 +1087,18 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   return world;
 };
 
+const decodeBase64 = (text: string): Uint8Array => {
+  const native = (Uint8Array as any).fromBase64;
+  if (native) {
+    try {
+      return native.call(Uint8Array, text);
+    } catch {
+      // Not strict base64 (URL-safe or stray characters), which Base64 accepts.
+    }
+  }
+  return Base64.toUint8Array(text);
+};
+
 const assertNotDelta = (view: DataView) => {
   if (view.byteLength > 2 && view.getUint8(2) !== 0) {
     throw new Error(
@@ -1106,7 +1127,7 @@ export const deserializeWorld = (
     deserializeFromBuffer(world, serializedWorld);
     return world;
   } else if (typeof serializedWorld === "string") {
-    const bytes = Base64.toUint8Array(serializedWorld);
+    const bytes = decodeBase64(serializedWorld);
     const { view } = toViews(bytes);
     const size = readPayloadSize(view);
     assertNotDelta(view);
