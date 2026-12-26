@@ -29,15 +29,19 @@ import type {
   WorldComponent,
 } from "./Types";
 import { readInto, INDEX_IO, Reader } from "./BinaryIO";
-import { objectsIn, readValue } from "./ValueCodec";
-import { getDirtyBucket, getState, markBucket, resyncDeltaConsumers } from "./DeltaTracking";
+import { objectsIn, readShapes, readValue } from "./ValueCodec";
+import { getDeltaHolder, getDirtyBucket, getState, markBucket, resyncDeltaConsumers } from "./DeltaTracking";
 import { componentKeyMap } from "./Component";
 import {
   addComponent,
+  cloneDefault,
   createWorld,
+  getComponentDefaults,
   getWorldCapacity,
   hasComponent,
+  markComponentDirty,
   rebuildComponentBitTable,
+  setValues,
   sortComponentQueries,
   updateReuseThreshold,
   type CreateWorldOptions,
@@ -273,6 +277,14 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
     if (objects === undefined) listed.set(value, (objects = objectsIn(value)));
     return objects[id];
   };
+  // The key lists come last, the values refer to them.
+  const shapesWhere = reader.u32();
+  if (shapesWhere) {
+    const columnsWhere = reader.where;
+    reader.where = shapesWhere;
+    readShapes(reader);
+    reader.where = columnsWhere;
+  }
   const columnCount = reader.u16();
   for (let c = 0; c < columnCount; c++) {
     const { prop, kind, elementIO, indexIO, indexBytes } = columns[reader.u16()];
@@ -986,6 +998,35 @@ const linkShared = (world: World, paths: SharedPath[]) => {
   });
 };
 
+type LoadPlan = {
+  component: WorldComponent;
+  schema: any;
+  masks: Uint32Array;
+  keys: string[];
+  columns: any[];
+  isTyped: boolean[];
+  defaults: ReturnType<typeof getComponentDefaults>;
+};
+
+const loadPlanFor = (world: World, type: string): LoadPlan => {
+  const component = world.componentMap.get(componentKeyMap.get(type)!)!;
+  const schema = component.schema as any;
+  const store = component.store as any;
+  const keys = Object.keys(store);
+  const columns = keys.map((key) => store[key]);
+  return {
+    component,
+    schema,
+    masks: world.entityMasks[component.generationId],
+    keys,
+    columns,
+    isTyped: columns.map((column) => ArrayBuffer.isView(column)),
+    defaults: getComponentDefaults(component),
+  };
+};
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
 export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) => {
   assertFits(world, serializedWorld.size);
   (world as any)[$staleEntities] = undefined;
@@ -1018,39 +1059,76 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   let created = false;
   try {
     const memo = serializedWorld.shared ? createCloneMemo() : null;
-    const writeComponent = (entityId: number, component: WorldComponent, componentData: any) => {
-      const { store } = component;
+    const { state } = getDeltaHolder(world);
+    const plans = new Map<string, LoadPlan>();
+    const writeComponent = (entityId: number, plan: LoadPlan, componentData: any) => {
       const keys = Object.keys(componentData);
       for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
-        const column = store[key];
+        const at = plan.keys[i] === key ? i : plan.keys.indexOf(key);
+        const column = at < 0 ? (plan.component.store as any)[key] : plan.columns[at];
+        const value = componentData[key];
+        if (at >= 0 && plan.isTyped[at]) {
+          column[entityId] = value;
+          continue;
+        }
         const current = column[entityId];
         if (ArrayBuffer.isView(current)) {
           // Fixed-length array: copy into the column's own view. Through JSON text a typed array
           // arrives as an index-keyed object.
-          (current as unknown as Float64Array).set(toArrayLike(componentData[key]));
+          (current as unknown as Float64Array).set(toArrayLike(value));
         } else {
           // Cloned, so the payload can be loaded again.
-          column[entityId] = memo ? cloneShared(componentData[key], memo) : fastClone(componentData[key]);
+          column[entityId] = memo ? cloneShared(value, memo) : fastClone(value);
         }
+      }
+    };
+    /** addComponent for columns that were just reset, without the defaults that `componentData` replaces. */
+    const loadComponent = (entityId: number, plan: LoadPlan, componentData: any) => {
+      const { component, defaults, masks } = plan;
+      let isNew = false;
+      if (defaults === null || !world.entitySparseSet.has(entityId)) {
+        // Throws the usual error.
+        addComponent(world, plan.schema, entityId);
+      } else if ((masks[entityId] & component.bitflag) !== component.bitflag) {
+        if (state) markComponentDirty(state, world, component, entityId);
+        for (let i = 0; i < defaults.length; i++) {
+          const [key, value, needsClone, column, isFixed] = defaults[i];
+          // A payload value can be shorter than a fixed array, whose default then shows behind it.
+          if (isFixed) setValues(column, entityId, value);
+          else if (!hasOwn.call(componentData, key)) column[entityId] = needsClone ? cloneDefault(value) : value;
+        }
+        masks[entityId] |= component.bitflag;
+        if (state) markBucket(state.entities, entityId);
+        isNew = true;
+      }
+      try {
+        writeComponent(entityId, plan, componentData);
+      } catch (error) {
+        if (!isNew) throw error;
+        // Leaves what addComponent would have: every default, then the values up to the broken one.
+        defaults!.forEach(([, value, needsClone, column, isFixed]) => {
+          if (isFixed) setValues(column, entityId, value);
+          else column[entityId] = needsClone ? cloneDefault(value) : value;
+        });
+        writeComponent(entityId, plan, componentData);
       }
     };
     const eachComponent = (
       entities: SerializedEntity[],
-      apply: (entityId: number, component: WorldComponent, componentData: any) => void,
+      apply: (entityId: number, plan: LoadPlan, componentData: any) => void,
     ) => {
       entities.forEach(({ entityId, components }) => {
         const types = Object.keys(components);
         for (let i = 0; i < types.length; i++) {
           const type = types[i];
-          apply(entityId, world.componentMap.get(componentKeyMap.get(type)!)!, components[type]);
+          let plan = plans.get(type);
+          if (plan === undefined) plans.set(type, (plan = loadPlanFor(world, type)));
+          apply(entityId, plan, components[type]);
         }
       });
     };
-    eachComponent(serializedWorld.entities, (entityId, component, componentData) => {
-      addComponent(world, component.schema as any, entityId);
-      writeComponent(entityId, component, componentData);
-    });
+    eachComponent(serializedWorld.entities, loadComponent);
     if (serializedWorld.residual) eachComponent(serializedWorld.residual, writeComponent);
     serializedWorld.unset?.forEach(([entityId, type, key]) => {
       world.componentMap.get(componentKeyMap.get(type)!)!.store[key][entityId] = undefined;

@@ -28,21 +28,191 @@ const HOLE = 13;
 const REF = 14;
 /** Reference into a value the receiver already has: column, entity, object number. */
 const HELD = 15;
+/** An object whose keys are in the shape block of the payload: the shape's number, then the values. */
+const SHAPED = 16;
+
+/** Objects with more keys, and new key lists past the last one, are sent with their keys. */
+const MAX_SHAPE_KEYS = 32;
+const MAX_SHAPES = 256;
+/** Objects read or written one key at a time before a function is compiled for their keys. */
+const COMPILE_AFTER = 64;
+/** Up to this many objects, looking through all of them is faster than hashing. */
+const FEW_OBJECTS = 8;
 
 export type HeldObject = { column: number; eid: number; id: number };
 
+/** What reads and writes objects with the same keys, compiled once there were enough of them. */
+export type KeyCodec = {
+  keys: string[];
+  built: number;
+  read: ((reader: Reader) => any) | null;
+  written: number;
+  write: ((where: number, value: any, table: ObjectTable) => number) | null;
+};
+
+/** By key list, so later payloads do not compile again. */
+const keyCodecs = new Map<string, KeyCodec>();
+
+const keyCodecFor = (keys: string[]): KeyCodec => {
+  const name = JSON.stringify(keys);
+  let codec = keyCodecs.get(name);
+  if (codec === undefined) {
+    if (keyCodecs.size >= MAX_SHAPES * 4) keyCodecs.clear();
+    keyCodecs.set(name, (codec = { keys, built: 0, read: null, written: 0, write: null }));
+  }
+  return codec;
+};
+
+/** The keys of an object. `epoch` is the last use of a table that wrote one, `next` and `other` came after it. */
+export type Shape = {
+  keys: string[];
+  number: number;
+  epoch: number;
+  next: Shape | null;
+  other: Shape | null;
+  codec: KeyCodec;
+};
+
+/** Shapes numbered in the order they came up. Numbers stay the same for as long as the table is used. */
+export type ShapeTable = { root: KeyNode; size: number; last: Shape | null; epoch: number };
+
+/** Shapes are looked up key by key, which ends at the first unknown key. */
+type KeyNode = { after: Map<string, KeyNode> | null; shape: Shape | null };
+
+export const createShapeTable = (): ShapeTable => ({
+  root: { after: null, shape: null },
+  size: 0,
+  last: null,
+  epoch: 0,
+});
+
 export type ObjectTable = {
-  ids: Map<object, number>;
+  /** The objects written so far and their numbers, in order. Entries from `count` on are left over. */
+  objects: object[];
+  numbers: number[];
+  count: number;
   next: number;
+  /** Set past FEW_OBJECTS. */
+  seen: Set<object> | null;
+  /** Set once an object came up again. */
+  ids: Map<object, number> | null;
+  shapes: ShapeTable;
+  /** The shapes written so far. */
+  used: Shape[];
+  epoch: number;
   /** Looks up an object in the values the receiver already has. */
   held: ((value: object) => HeldObject | null) | null;
 };
 
-export const createObjectTable = (held: ObjectTable["held"] = null): ObjectTable => ({
-  ids: new Map(),
+export const createObjectTable = (shapes: ShapeTable, held: ObjectTable["held"] = null): ObjectTable => ({
+  objects: [],
+  numbers: [],
+  count: 0,
   next: 0,
+  seen: null,
+  ids: null,
+  shapes,
+  used: [],
+  epoch: ++shapes.epoch,
   held,
 });
+
+/** Empties the table. */
+export const resetObjectTable = (table: ObjectTable) => {
+  table.count = table.next = 0;
+  table.seen = null;
+  table.ids = null;
+  if (table.used.length) table.used = [];
+  table.epoch = ++table.shapes.epoch;
+};
+
+/** Notes that the payload needs the keys of a shape. */
+export const addShape = (table: ObjectTable, shape: Shape) => {
+  if (shape.epoch === table.epoch) return;
+  shape.epoch = table.epoch;
+  table.used.push(shape);
+};
+
+/** The number of an object, or -1 when it was not added yet. */
+const numberOf = (table: ObjectTable, value: object): number => {
+  const { objects, numbers, seen } = table;
+  if (table.ids === null) {
+    if (seen === null) {
+      for (let i = table.count - 1; i >= 0; i--) if (objects[i] === value) return numbers[i];
+      return -1;
+    }
+    // One lookup instead of two while nothing repeats.
+    const { size } = seen;
+    seen.add(value);
+    if (seen.size !== size) return -1;
+    const ids = (table.ids = new Map());
+    for (let i = 0; i < table.count; i++) ids.set(objects[i], numbers[i]);
+  }
+  return table.ids.get(value) ?? -1;
+};
+
+const addObject = (table: ObjectTable, value: object, number: number) => {
+  const { objects } = table;
+  const count = ++table.count;
+  objects[count - 1] = value;
+  table.numbers[count - 1] = number;
+  if (table.ids !== null) table.ids.set(value, number);
+  else if (table.seen === null && count > FEW_OBJECTS) {
+    const seen = (table.seen = new Set());
+    for (let i = 0; i < count; i++) seen.add(objects[i]);
+  }
+};
+
+const hasKeys = (shape: Shape, keys: string[]) => {
+  const known = shape.keys;
+  if (known.length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i++) if (known[i] !== keys[i]) return false;
+  return true;
+};
+
+const addKeys = (node: KeyNode, shape: Shape) => {
+  for (const key of shape.keys) {
+    const after: Map<string, KeyNode> = (node.after ??= new Map());
+    let next = after.get(key);
+    if (next === undefined) after.set(key, (next = { after: null, shape: null }));
+    node = next;
+  }
+  node.shape = shape;
+};
+
+/** The shape for these keys, or null when there is no room for another one. */
+const shapeOf = (table: ShapeTable, keys: string[]): Shape | null => {
+  const { last } = table;
+  // Objects mostly come in the same order again.
+  if (last !== null) {
+    if (last.next !== null && hasKeys(last.next, keys)) return (table.last = last.next);
+    if (last.other !== null && hasKeys(last.other, keys)) return (table.last = last.other);
+  }
+  let node: KeyNode | undefined = table.root;
+  for (let i = 0; i < keys.length && node !== undefined; i++) node = node.after?.get(keys[i]);
+  let shape = node ? node.shape : null;
+  if (shape === null) {
+    if (table.size >= MAX_SHAPES) return null;
+    shape = { keys, number: table.size++, epoch: 0, next: null, other: null, codec: keyCodecFor(keys) };
+    addKeys(table.root, shape);
+  }
+  if (last !== null) {
+    last.other = last.next;
+    last.next = shape;
+  }
+  return (table.last = shape);
+};
+
+/** Writes the keys of the shapes in use. */
+export const writeShapes = (where: number, { used }: ObjectTable): number => {
+  where = writeVarint(where, used.length);
+  for (let i = 0; i < used.length; i++) {
+    const { keys, number } = used[i];
+    where = writeVarint(writeVarint(where, number), keys.length);
+    for (let k = 0; k < keys.length; k++) where = writeText(where, keys[k]);
+  }
+  return where;
+};
 
 type BigArray = BigInt64Array | BigUint64Array;
 
@@ -66,16 +236,20 @@ const typedId = (value: ArrayBufferView) => {
   return -1;
 };
 
+const isObject = (value: any): value is object => value !== null && typeof value === "object";
+
 const writeTag = (where: number, tag: number) => {
   reserve(where, 1);
   scratchBytes![where] = tag;
   return where + 1;
 };
 
-const writeFloat64 = (where: number, value: number) => {
-  reserve(where, 8);
-  scratchView!.setFloat64(where, value);
-  return where + 8;
+const writeFloat64 = (where: number, tag: number, value: number) => {
+  if (where + 9 > scratchView!.byteLength) reserve(where, 9);
+  const view = scratchView!;
+  view.setUint8(where, tag);
+  view.setFloat64(where + 1, value);
+  return where + 9;
 };
 
 const writeTyped = (where: number, id: number, value: any) => {
@@ -93,11 +267,23 @@ const writeTyped = (where: number, id: number, value: any) => {
   return where;
 };
 
+const compileWrite = (keys: string[]): KeyCodec["write"] => {
+  const body = keys.map((key) => `where = write(where, value[${JSON.stringify(key)}], table);`).join("\n");
+  try {
+    return new Function("write", `"use strict"; return (where, value, table) => { ${body} return where; };`)(
+      writeValue,
+    );
+  } catch {
+    // Code generation is not allowed here.
+    return null;
+  }
+};
+
 /** Writes `value` at `where` and returns the position after it. */
 export const writeValue = (where: number, value: any, table: ObjectTable): number => {
   switch (typeof value) {
     case "number":
-      return writeFloat64(writeTag(where, NUMBER), value);
+      return writeFloat64(where, NUMBER, value);
     case "string":
       return writeText(writeTag(where, TEXT), value);
     case "boolean":
@@ -111,19 +297,18 @@ export const writeValue = (where: number, value: any, table: ObjectTable): numbe
   }
   if (value === null) return writeTag(where, NULL);
 
-  const { ids } = table;
-  const known = ids.get(value);
-  if (known !== undefined) return writeVarint(writeTag(where, REF), table.next - known);
+  const known = numberOf(table, value);
+  if (known !== -1) return writeVarint(writeTag(where, REF), table.next - known);
   const held = table.held && table.held(value);
   if (held) {
-    ids.set(value, table.next++);
+    addObject(table, value, table.next++);
     where = writeVarint(writeTag(where, HELD), held.column);
     return writeVarint(writeVarint(where, held.eid), held.id);
   }
 
   if (Array.isArray(value)) {
     const length = value.length;
-    ids.set(value, table.next++);
+    addObject(table, value, table.next++);
     where = writeVarint(writeTag(where, ARRAY), length);
     for (let i = 0; i < length; i++) {
       const item = value[i];
@@ -132,25 +317,25 @@ export const writeValue = (where: number, value: any, table: ObjectTable): numbe
     return where;
   }
   if (value instanceof Map) {
-    ids.set(value, table.next++);
+    addObject(table, value, table.next++);
     where = writeVarint(writeTag(where, MAP), value.size);
     for (const [k, v] of value) where = writeValue(writeValue(where, k, table), v, table);
     return where;
   }
   if (value instanceof Set) {
-    ids.set(value, table.next++);
+    addObject(table, value, table.next++);
     where = writeVarint(writeTag(where, SET), value.size);
     for (const item of value) where = writeValue(where, item, table);
     return where;
   }
   if (value instanceof Date) {
-    ids.set(value, table.next++);
-    return writeFloat64(writeTag(where, DATE), value.getTime());
+    addObject(table, value, table.next++);
+    return writeFloat64(where, DATE, value.getTime());
   }
   if (ArrayBuffer.isView(value)) {
     const id = typedId(value);
     if (id >= 0) {
-      ids.set(value, table.next++);
+      addObject(table, value, table.next++);
       return writeTyped(where, id, value);
     }
   }
@@ -158,15 +343,26 @@ export const writeValue = (where: number, value: any, table: ObjectTable): numbe
     const result = value.toJSON();
     where = writeValue(where, result, table);
     // The object shares its toJSON result's id.
-    const id = ids.get(result);
-    if (id !== undefined) ids.set(value, id);
+    const id = isObject(result) ? numberOf(table, result) : -1;
+    if (id !== -1) addObject(table, value, id);
     return where;
   }
 
-  ids.set(value, table.next++);
+  addObject(table, value, table.next++);
   const keys = Object.keys(value);
-  where = writeVarint(writeTag(where, OBJECT), keys.length);
-  for (let i = 0; i < keys.length; i++) where = writeValue(writeText(where, keys[i]), value[keys[i]], table);
+  const count = keys.length;
+  const shape = count > 0 && count <= MAX_SHAPE_KEYS ? shapeOf(table.shapes, keys) : null;
+  if (shape !== null) {
+    addShape(table, shape);
+    where = writeVarint(writeTag(where, SHAPED), shape.number);
+    const { codec } = shape;
+    if (codec.write !== null) return codec.write(where, value, table);
+    if (++codec.written === COMPILE_AFTER) codec.write = compileWrite(keys);
+    for (let i = 0; i < count; i++) where = writeValue(where, value[keys[i]], table);
+    return where;
+  }
+  where = writeVarint(writeTag(where, OBJECT), count);
+  for (let i = 0; i < count; i++) where = writeValue(writeText(where, keys[i]), value[keys[i]], table);
   return where;
 };
 
@@ -199,6 +395,50 @@ const readFloat64 = (reader: Reader) => {
   const value = reader.view.getFloat64(reader.where);
   reader.where += 8;
   return value;
+};
+
+const setKey = (out: any, key: string, value: any) => {
+  // Assigning "__proto__" would set the prototype instead of creating the key.
+  if (key === "__proto__") {
+    Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
+  } else out[key] = value;
+};
+
+/** Reads what `writeShapes` wrote. */
+export const readShapes = (reader: Reader) => {
+  const count = reader.varint();
+  for (let i = 0; i < count; i++) {
+    const number = reader.varint();
+    const length = reader.varint();
+    const keys: string[] = [];
+    for (let k = 0; k < length; k++) keys.push(reader.text());
+    reader.shapes.set(number, keyCodecFor(keys));
+  }
+};
+
+/** An object literal is faster to build and smaller than adding keys one by one. */
+const compileRead = (keys: string[]): KeyCodec["read"] => {
+  if (keys.includes("__proto__")) return null;
+  const names = keys.map((key) => JSON.stringify(key));
+  const body = `const out = { ${names.map((name) => `${name}: undefined`).join(", ")} };
+    reader.objects.push(out);
+    ${names.map((name) => `out[${name}] = read(reader);`).join("\n")}
+    return out;`;
+  try {
+    return new Function("read", `"use strict"; return (reader) => { ${body} };`)(readValue);
+  } catch {
+    // Code generation is not allowed here.
+    return null;
+  }
+};
+
+const readShaped = (reader: Reader, shape: KeyCodec) => {
+  if (shape.read !== null) return shape.read(reader);
+  const { keys } = shape;
+  if (++shape.built === COMPILE_AFTER) shape.read = compileRead(keys);
+  const out: any = keep(reader, {});
+  for (let i = 0; i < keys.length; i++) setKey(out, keys[i], readValue(reader));
+  return out;
 };
 
 /** The objects in a value, in the order `writeValue` numbers them. */
@@ -270,13 +510,14 @@ export const readValue = (reader: Reader): any => {
       const out: any = keep(reader, {});
       for (let i = 0; i < count; i++) {
         const key = reader.text();
-        const value = readValue(reader);
-        // Assigning "__proto__" would set the prototype instead of creating the key.
-        if (key === "__proto__") {
-          Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
-        } else out[key] = value;
+        setKey(out, key, readValue(reader));
       }
       return out;
+    }
+    case SHAPED: {
+      const shape = reader.shapes.get(reader.varint());
+      if (shape === undefined) throw new Error("minECS - broken shape reference in payload");
+      return readShaped(reader, shape);
     }
     case MAP: {
       const count = reader.varint();

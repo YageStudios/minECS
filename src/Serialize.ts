@@ -39,7 +39,17 @@ import {
   writeVarint,
   type TypedIO,
 } from "./BinaryIO";
-import { createObjectTable, writeValue, type ObjectTable } from "./ValueCodec";
+import {
+  addShape,
+  createObjectTable,
+  createShapeTable,
+  resetObjectTable,
+  writeShapes,
+  writeValue,
+  type ObjectTable,
+  type Shape,
+  type ShapeTable,
+} from "./ValueCodec";
 
 export { INDEX_IO, TYPED_IO, readLatin1, typedIOFor, writeLatin1, type TypedIO } from "./BinaryIO";
 
@@ -59,12 +69,16 @@ type DeltaShadows = {
 
 /** An object value as last sent. */
 type SentValue = {
-  bytes: Uint8Array;
-  /** Number of objects in `bytes`. */
+  /** Its bytes in `ValueShadows.bytes`, and how many fit there. */
+  at: number;
+  length: number;
+  room: number;
+  /** Number of objects in the bytes, and the shapes they refer to. */
   count: number;
+  shapes: Shape[];
   /** The source objects, in write order. */
   objects: object[];
-  /** Their ids in `bytes`, or null when equal to the index. */
+  /** Their ids in the bytes, or null when equal to the index. */
   ids: number[] | null;
 };
 
@@ -78,6 +92,14 @@ type ValueShadows = {
   sent: Map<number, any>[];
   /** The slot holding each source object, or a set of them when it is shared. */
   holders: Map<object, number | Set<number>>;
+  /** How many objects are shared. */
+  shared: number;
+  /** The bytes of every SentValue. Those from `end` on are free, `unused` of the others too. */
+  bytes: Uint8Array;
+  end: number;
+  unused: number;
+  /** Kept between payloads, so the bytes of an unchanged value stay the same. */
+  shapes: ShapeTable;
 };
 
 const LOST = Symbol("lost");
@@ -85,7 +107,18 @@ const LOST = Symbol("lost");
 const createShadows = (): DeltaShadows => ({
   masks: [],
   numbers: new Map(),
-  values: { columns: new Map(), props: [], pids: [], sent: [], holders: new Map() },
+  values: {
+    columns: new Map(),
+    props: [],
+    pids: [],
+    sent: [],
+    holders: new Map(),
+    shared: 0,
+    bytes: new Uint8Array(0),
+    end: 0,
+    unused: 0,
+    shapes: createShapeTable(),
+  },
   lists: null,
   layout: [],
 });
@@ -119,8 +152,9 @@ const isPlainObject = (value: any): boolean => {
  */
 export const fastClone = (value: any): any => {
   if (value === null || typeof value !== "object") return value;
+  const proto = Object.getPrototypeOf(value);
   if (Array.isArray(value)) {
-    if (Object.getPrototypeOf(value) !== Array.prototype) return cloneDeep(value);
+    if (proto !== Array.prototype) return cloneDeep(value);
     const length = value.length;
     const out = new Array(length);
     for (let i = 0; i < length; i++) {
@@ -130,13 +164,14 @@ export const fastClone = (value: any): any => {
     }
     return out;
   }
-  if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+  const isPlain = proto === Object.prototype;
+  if (!isPlain && ArrayBuffer.isView(value) && !(value instanceof DataView)) {
     // Copy just the elements. cloneDeep would copy the whole backing buffer, which for store
     // subarrays is the entire column.
     return (value as any).slice();
   }
-  if (!isPlainObject(value)) return cloneDeep(value);
-  const out: any = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+  if (!isPlain && proto !== null) return cloneDeep(value);
+  const out: any = isPlain ? {} : Object.create(null);
   const keys = Object.keys(value);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
@@ -153,45 +188,86 @@ export const fastClone = (value: any): any => {
   return out;
 };
 
-/** `hit` is set when an object came up more than once. */
-export type CloneMemo = { clones: Map<object, any>; hit: boolean };
+/**
+ * `hit` is set when an object came up more than once. Until then `seen` finds repeats with one lookup per
+ * object, and `clones` is only built from `sources` and `copies` at the first repeat.
+ */
+export type CloneMemo = {
+  seen: Set<object>;
+  sources: object[];
+  copies: any[];
+  clones: Map<object, any> | null;
+  hit: boolean;
+};
 
-export const createCloneMemo = (): CloneMemo => ({ clones: new Map(), hit: false });
+export const createCloneMemo = (): CloneMemo => ({
+  seen: new Set(),
+  sources: [],
+  copies: [],
+  clones: null,
+  hit: false,
+});
+
+const knownClone = (value: object, memo: CloneMemo): any => {
+  if (memo.clones === null) {
+    const { seen, sources, copies } = memo;
+    const { size } = seen;
+    seen.add(value);
+    if (seen.size !== size) return undefined;
+    memo.clones = new Map();
+    for (let i = 0; i < sources.length; i++) memo.clones.set(sources[i], copies[i]);
+  }
+  return memo.clones.get(value);
+};
+
+const keepClone = (value: object, clone: any, memo: CloneMemo) => {
+  if (memo.clones !== null) memo.clones.set(value, clone);
+  else {
+    memo.sources.push(value);
+    memo.copies.push(clone);
+  }
+  return clone;
+};
 
 /** fastClone that keeps shared references shared. */
 export const cloneShared = (value: any, memo: CloneMemo): any => {
   if (value === null || typeof value !== "object") return value;
-  const { clones } = memo;
-  const known = clones.get(value);
+  const known = knownClone(value, memo);
   if (known !== undefined) {
     memo.hit = true;
     return known;
   }
-  const keep = (clone: any) => {
-    clones.set(value, clone);
-    return clone;
-  };
   const proto = Object.getPrototypeOf(value);
   if (proto === Array.prototype) {
-    const out = keep(new Array(value.length));
-    for (let i = 0; i < value.length; i++) if (i in value) out[i] = cloneShared(value[i], memo);
+    const out = keepClone(value, new Array(value.length), memo);
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      // Keep holes.
+      if (item !== undefined || i in value) out[i] = cloneShared(item, memo);
+    }
     return out;
   }
   if (proto === Map.prototype) {
-    const out = keep(new Map());
+    const out = keepClone(value, new Map(), memo);
     (value as Map<any, any>).forEach((v, k) => out.set(cloneShared(k, memo), cloneShared(v, memo)));
     return out;
   }
   if (proto === Set.prototype) {
-    const out = keep(new Set());
+    const out = keepClone(value, new Set(), memo);
     (value as Set<any>).forEach((v) => out.add(cloneShared(v, memo)));
     return out;
   }
-  // Class instances keep their prototype. Built-ins are left to fastClone.
-  if (Object.prototype.toString.call(value) !== "[object Object]") return keep(fastClone(value));
   const isPlain = proto === Object.prototype;
-  const out = keep(isPlain ? {} : Object.create(proto));
-  for (const key of Object.keys(value)) {
+  // Class instances keep their prototype. Built-ins are left to fastClone.
+  if (
+    (!isPlain || value[Symbol.toStringTag] !== undefined) &&
+    Object.prototype.toString.call(value) !== "[object Object]"
+  )
+    return keepClone(value, fastClone(value), memo);
+  const out = keepClone(value, isPlain ? {} : Object.create(proto), memo);
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
     const part = cloneShared(value[key], memo);
     // Assigning could run a setter ("__proto__" or one of the class).
     if (isPlain && key !== "__proto__") out[key] = part;
@@ -358,22 +434,69 @@ const isObject = (value: any): value is object => value !== null && typeof value
 const forgetValues = (values: ValueShadows) => {
   values.holders.clear();
   values.sent.forEach((sent) => sent.forEach((_, eid) => sent.set(eid, LOST)));
+  values.shared = values.end = values.unused = 0;
 };
 
-const hold = (holders: ValueShadows["holders"], object: object, slot: number) => {
+const hold = (values: ValueShadows, object: object, slot: number) => {
+  const { holders } = values;
   const current = holders.get(object);
   if (current === undefined) holders.set(object, slot);
   else if (typeof current === "object") current.add(slot);
-  else if (current !== slot) holders.set(object, new Set([current, slot]));
+  else if (current !== slot) {
+    holders.set(object, new Set([current, slot]));
+    values.shared++;
+  }
 };
 
-const release = (holders: ValueShadows["holders"], object: object, slot: number) => {
+const release = (values: ValueShadows, object: object, slot: number) => {
+  const { holders } = values;
   const current = holders.get(object);
   if (current === slot) holders.delete(object);
   else if (typeof current === "object") {
     current.delete(slot);
-    if (current.size === 1) holders.set(object, current.values().next().value as number);
+    if (current.size === 1) {
+      holders.set(object, current.values().next().value as number);
+      values.shared--;
+    }
   }
+};
+
+/** Makes room for `length` more bytes. */
+const growSentBytes = (values: ValueShadows, length: number) => {
+  const used = values.end - values.unused;
+  const old = values.bytes;
+  const next = new Uint8Array(Math.max(1024, (used + length) * 2));
+  let end = 0;
+  values.sent.forEach((sent) =>
+    sent.forEach((entry) => {
+      if (!isObject(entry)) return;
+      const value = entry as SentValue;
+      next.set(old.subarray(value.at, value.at + value.length), end);
+      value.at = end;
+      end += value.room;
+    }),
+  );
+  values.bytes = next;
+  values.end = end;
+  values.unused = 0;
+};
+
+const keepBytes = (values: ValueShadows, value: SentValue, from: number, length: number) => {
+  if (length > value.room) {
+    values.unused += value.room;
+    value.length = value.room = 0;
+    const room = length + (length >> 3);
+    if (values.end + room > values.bytes.length) growSentBytes(values, room);
+    value.at = values.end;
+    value.room = room;
+    values.end += room;
+  }
+  value.length = length;
+  const { bytes } = values;
+  const source = scratchBytes!;
+  const { at } = value;
+  if (length > 64) bytes.set(source.subarray(from, from + length), at);
+  else for (let i = 0; i < length; i++) bytes[at + i] = source[from + i];
 };
 
 /**
@@ -394,7 +517,8 @@ const findChangedValues = (
 ): (Set<number> | undefined)[] => {
   const { props, sent, holders } = values;
   const changed: (Set<number> | undefined)[] = [];
-  const alone = createObjectTable();
+  const alone = createObjectTable(values.shapes);
+  let lastShapes: Shape[] = [];
   // Slots that share an object with a changed one, and the objects already followed.
   const queue = new Set<number>();
   const followed = new Set<object>();
@@ -405,6 +529,7 @@ const findChangedValues = (
   };
   const follow = (objects: object[], slot: number) => {
     for (let i = 0; i < objects.length; i++) {
+      if (values.shared === 0) return;
       const current = holders.get(objects[i]);
       if (typeof current !== "object" || followed.has(objects[i])) continue;
       followed.add(objects[i]);
@@ -426,7 +551,8 @@ const findChangedValues = (
       if (!forced && Object.is(previous, value)) return;
       if (before) {
         follow(before.objects, slot);
-        for (let i = 0; i < before.objects.length; i++) release(holders, before.objects[i], slot);
+        for (let i = 0; i < before.objects.length; i++) release(values, before.objects[i], slot);
+        values.unused += before.room;
       }
       if (value === undefined) columnSent.delete(eid);
       else columnSent.set(eid, value);
@@ -434,25 +560,20 @@ const findChangedValues = (
       return;
     }
 
-    const { ids } = alone;
-    ids.clear();
-    alone.next = 0;
-    const end = writeValue(where, value, alone);
-    const bytes = scratchBytes!;
-    let sameBytes = before !== null && before.bytes.length === end - where;
-    for (let i = 0; sameBytes && i < end - where; i++) sameBytes = before!.bytes[i] === bytes[where + i];
+    resetObjectTable(alone);
+    const length = writeValue(where, value, alone) - where;
+    let sameBytes = before !== null && before.length === length;
+    if (sameBytes) {
+      const bytes = scratchBytes!;
+      const sentBytes = values.bytes;
+      const { at } = before!;
+      for (let i = 0; sameBytes && i < length; i++) sameBytes = sentBytes[at + i] === bytes[where + i];
+    }
     let send = forced || !sameBytes;
 
-    let sameObjects = before !== null && before.objects.length === ids.size;
-    if (sameObjects) {
-      let i = 0;
-      for (const object of ids.keys()) {
-        if (before!.objects[i++] !== object) {
-          sameObjects = false;
-          break;
-        }
-      }
-    }
+    const { objects: written, count } = alone;
+    let sameObjects = before !== null && before.objects.length === count;
+    for (let i = 0; sameObjects && i < count; i++) sameObjects = before!.objects[i] === written[i];
     if (sameBytes && sameObjects) {
       if (send) {
         if (resend) follow(before!.objects, slot);
@@ -461,13 +582,13 @@ const findChangedValues = (
       return;
     }
 
-    const objects = Array.from(ids.keys());
+    const objects = sameObjects ? before!.objects : written.slice(0, count);
     if (!sameObjects) {
-      for (let i = 0; i < objects.length; i++) hold(holders, objects[i], slot);
+      for (let i = 0; i < objects.length; i++) hold(values, objects[i], slot);
       if (before && !send) {
         // Same contents in different objects: only matters when one of them is shared.
-        const length = Math.max(objects.length, before.objects.length);
-        for (let i = 0; i < length && !send; i++) {
+        const most = Math.max(objects.length, before.objects.length);
+        for (let i = 0; i < most && !send; i++) {
           const [was, is] = [before.objects[i], objects[i]];
           send = was !== is && (isElsewhere(was, slot) || isElsewhere(is, slot));
         }
@@ -479,18 +600,30 @@ const findChangedValues = (
       (changed[column] ??= new Set()).add(eid);
     }
     if (before && !sameObjects) {
+      const kept = objects.length > 8 ? new Set(objects) : null;
       for (let i = 0; i < before.objects.length; i++) {
-        if (!ids.has(before.objects[i])) release(holders, before.objects[i], slot);
+        const object = before.objects[i];
+        if (!(kept ? kept.has(object) : objects.includes(object))) release(values, object, slot);
       }
     }
-    const numbers = Array.from(ids.values());
-    const entry: SentValue = {
-      bytes: sameBytes ? before!.bytes : bytes.slice(where, end),
-      count: alone.next,
-      objects,
-      ids: numbers.every((id, i) => id === i) ? null : numbers,
-    };
-    columnSent.set(eid, entry);
+
+    let entry = before;
+    if (entry === null) {
+      entry = { at: 0, length: 0, room: 0, count: 0, shapes: lastShapes, objects, ids: null };
+      columnSent.set(eid, entry);
+    }
+    if (!sameBytes) keepBytes(values, entry, where, length);
+    entry.count = alone.next;
+    // Most values have the same shapes as the one before.
+    const { used, numbers } = alone;
+    let sameShapes = used.length === lastShapes.length;
+    for (let i = 0; sameShapes && i < used.length; i++) sameShapes = used[i] === lastShapes[i];
+    if (!sameShapes) lastShapes = used;
+    entry.shapes = lastShapes;
+    entry.objects = objects;
+    let isIndex = true;
+    for (let i = 0; isIndex && i < count; i++) isIndex = numbers[i] === i;
+    entry.ids = isIndex ? null : numbers.slice(0, count);
   };
 
   const everything = pending !== null && pending.resync;
@@ -533,7 +666,7 @@ const heldObjects = (
   const positions = new Map<SentValue, Map<object, number>>();
   const indexIn = (value: SentValue, object: object): number => {
     const { objects } = value;
-    if (objects.length <= 16) return objects.indexOf(object);
+    if (objects.length <= 16) return objects.lastIndexOf(object);
     let known = positions.get(value);
     if (known === undefined) positions.set(value, (known = new Map(objects.map((o, i) => [o, i]))));
     return known.get(object)!;
@@ -620,8 +753,14 @@ const serializeEntities = (
   const changedValues =
     values &&
     findChangedValues(columns, values, where, pending, limit, capacity, failed || (resend && everything), resend);
-  const table = createObjectTable(values && heldObjects(values, changedValues!, capacity));
-  reserve(where, 2);
+  const table = createObjectTable(
+    values ? values.shapes : createShapeTable(),
+    values && heldObjects(values, changedValues!, capacity),
+  );
+  // The position of the shapes, which are only known after the values. 0 without any.
+  reserve(where, 6);
+  const shapesWhere = where;
+  where += 4;
   const columnCountWhere = where;
   where += 2;
   let columnCount = 0;
@@ -655,13 +794,18 @@ const serializeEntities = (
         writeIndex(scratchView!, where, eid, wide);
         where += eidBytes;
         const entry = sent && isObject(value) ? (sent.get(eid) as SentValue) : null;
-        if (entry && entry.objects.every((object) => typeof values!.holders.get(object) === "number")) {
+        if (entry && (values!.shared === 0 || entry.objects.every((o) => typeof values!.holders.get(o) === "number"))) {
           // Nothing in it is shared, so the bytes can be reused.
-          const { bytes } = entry;
-          reserve(where, bytes.length);
-          scratchBytes!.set(bytes, where);
-          where += bytes.length;
+          const { at, length } = entry;
+          reserve(where, length);
+          const bytes = scratchBytes!;
+          const from = values!.bytes;
+          if (length > 64) bytes.set(from.subarray(at, at + length), where);
+          else for (let i = 0; i < length; i++) bytes[where + i] = from[at + i];
+          where += length;
           table.next += entry.count;
+          const { shapes } = entry;
+          for (let j = 0; j < shapes.length; j++) addShape(table, shapes[j]);
         } else where = writeValue(where, value, table);
         count++;
       }
@@ -740,8 +884,9 @@ const serializeEntities = (
     } else where = columnWhere;
   }
   scratchView!.setUint16(columnCountWhere, columnCount);
+  scratchView!.setUint32(shapesWhere, table.used.length ? where : 0);
 
-  return where;
+  return table.used.length ? writeShapes(where, table) : where;
 };
 
 /****************************************************
@@ -750,37 +895,71 @@ const serializeEntities = (
  *
  ****************************************************/
 
-const serializeComponent = <T>(entityId: number, component: WorldComponent, keys: string[], memo: CloneMemo) => {
-  const data: any = {};
-  const store = component.store;
-  const booleanKeys = component.booleanKeys;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    let value = store[key][entityId];
-    if (value !== undefined) {
-      if (isObject(value)) value = (store[key] as any)[$parentArray] ? fastClone(value) : cloneShared(value, memo);
-      if (booleanKeys?.has(key)) value = !!value;
-      data[key] = value;
-    }
-  }
-  return data as T;
-};
-
 type JSONComponentEntry = {
-  component: WorldComponent;
+  type: string;
   masks: Uint32Array;
   bitflag: number;
   keys: string[];
+  columns: any[];
+  isFixed: boolean[];
+  isBoolean: boolean[];
+  values: any[];
+  build: ((values: any[]) => any) | null;
+};
+
+/** An object literal takes one allocation, adding keys to an empty object several. */
+const compileBuild = (keys: string[]): JSONComponentEntry["build"] => {
+  if (keys.length === 0 || keys.includes("__proto__")) return null;
+  try {
+    return new Function("v", `return {${keys.map((key, i) => `${JSON.stringify(key)}:v[${i}]`).join()}};`) as any;
+  } catch {
+    return null;
+  }
+};
+
+const serializeComponent = (entityId: number, entry: JSONComponentEntry, memo: CloneMemo) => {
+  const { keys, columns, isFixed, isBoolean, values, build } = entry;
+  if (build !== null) {
+    let isComplete = true;
+    for (let i = 0; i < keys.length; i++) {
+      let value = columns[i][entityId];
+      if (value === undefined) isComplete = false;
+      else {
+        if (value !== null && typeof value === "object") value = isFixed[i] ? value.slice() : cloneShared(value, memo);
+        if (isBoolean[i]) value = !!value;
+      }
+      values[i] = value;
+    }
+    if (isComplete) return build(values);
+    const data: any = {};
+    for (let i = 0; i < keys.length; i++) if (values[i] !== undefined) data[keys[i]] = values[i];
+    return data;
+  }
+  const data: any = {};
+  for (let i = 0; i < keys.length; i++) {
+    let value = columns[i][entityId];
+    if (value === undefined) continue;
+    if (value !== null && typeof value === "object") value = isFixed[i] ? value.slice() : cloneShared(value, memo);
+    data[keys[i]] = isBoolean[i] ? !!value : value;
+  }
+  return data;
 };
 
 const jsonComponentEntries = (world: World): JSONComponentEntry[] => {
   const entries: JSONComponentEntry[] = [];
   world.componentMap.forEach((component) => {
+    const store = component.store as any;
+    const keys = Object.keys(store);
     entries.push({
-      component,
+      type: component.type,
       masks: world["entityMasks"][component.generationId],
       bitflag: component.bitflag,
-      keys: Object.keys(component.store),
+      keys,
+      columns: keys.map((key) => store[key]),
+      isFixed: keys.map((key) => !!store[key][$parentArray]),
+      isBoolean: keys.map((key) => !!component.booleanKeys?.has(key)),
+      values: new Array(keys.length),
+      build: compileBuild(keys),
     });
   });
   return entries;
@@ -791,7 +970,7 @@ const serializeEntityWith = (entityId: number, entries: JSONComponentEntry[], me
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if ((entry.masks[entityId] & entry.bitflag) === entry.bitflag) {
-      components[entry.component.type] = serializeComponent(entityId, entry.component, entry.keys, memo);
+      components[entry.type] = serializeComponent(entityId, entry, memo);
     }
   }
   return { entityId, components };
@@ -812,7 +991,9 @@ const serializeToJSON = (world: World, memo: CloneMemo) => {
 const serializeLeftovers = (world: World, memo: CloneMemo): Pick<SerializedWorld, "residual" | "unset"> => {
   const residual = new Map<number, SerializedEntity>();
   const unset: [number, string, string][] = [];
-  const alive = world.entitySparseSet;
+  const { entityCursor, entitySparseSet } = world;
+  const alive = new Uint8Array(entityCursor);
+  for (let eid = 0; eid < entityCursor; eid++) alive[eid] = entitySparseSet.has(eid) ? 1 : 0;
   const columns = getSerialPlan(world);
   for (let i = 0; i < columns.length; i++) {
     const { prop, kind, component, componentType } = columns[i];
@@ -821,17 +1002,25 @@ const serializeLeftovers = (world: World, memo: CloneMemo): Pick<SerializedWorld
     const { bitflag, store } = component;
     const key = Object.keys(store).find((k) => store[k] === prop)!;
     const hasDefault = kind === 3 && component.schema.schema.properties[key]?.default !== undefined;
-    for (let eid = 0; eid < world.entityCursor; eid++) {
-      const value = prop[eid];
-      if ((masks[eid] & bitflag) === bitflag && alive.has(eid)) {
-        if (hasDefault && value === undefined) unset.push([eid, componentType, key]);
+    const flat = kind === 1 ? prop[$parentArray] : null;
+    const length = kind === 1 && prop.length ? prop[0].length : 0;
+    for (let eid = 0; eid < entityCursor; eid++) {
+      if (alive[eid] === 1 && (masks[eid] & bitflag) === bitflag) {
+        if (hasDefault && prop[eid] === undefined) unset.push([eid, componentType, key]);
         continue;
       }
+      if (kind === 1) {
+        let at = eid * length;
+        const end = at + length;
+        while (at < end && Object.is(flat[at], 0)) at++;
+        if (at === end) continue;
+      }
+      const value = prop[eid];
       if (kind === 3) {
         if (value === undefined) continue;
       } else if (kind === 2) {
         if (Object.is(value, 0)) continue;
-      } else if (!value.some((v: number) => !Object.is(v, 0))) continue;
+      }
       let entity = residual.get(eid);
       if (!entity) residual.set(eid, (entity = { entityId: eid, components: {} }));
       const data: any = (entity.components[componentType] ??= {} as any);
@@ -901,8 +1090,11 @@ const sparseToArray = (set: ReturnType<typeof SparseSet>) => {
 };
 
 const serializeSparseSet = (set: ReturnType<typeof SparseSet>) => {
+  const { length } = set.dense;
+  const dense = new Array<number>(length);
+  for (let i = 0; i < length; i++) dense[i] = set.dense[i] ?? -1;
   return {
-    dense: [...set.dense].map((d) => d ?? -1),
+    dense,
     sparse: sparseToArray(set),
   };
 };

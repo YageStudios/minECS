@@ -235,7 +235,7 @@ type ComponentInput<T> = {
 
 type DefaultEntry = [key: string, value: any, needsClone: boolean, column: any, isSubarray: boolean];
 
-const cloneDefault = (value: any): any => {
+export const cloneDefault = (value: any): any => {
   if (Array.isArray(value)) {
     const out = new Array(value.length);
     for (let i = 0; i < value.length; i++) out[i] = cloneDefault(value[i]);
@@ -254,7 +254,7 @@ const cloneDefault = (value: any): any => {
  * Precomputes the defaults Ajv would apply to an empty override object. Returns null when the
  * schema cannot accept `{}` (required keys without defaults), in which case Ajv must run.
  */
-const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
+export const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
   const cached = (c as any)[$defaults];
   if (cached !== undefined) return cached;
 
@@ -326,7 +326,7 @@ const resetColumnsFor = ({ columns, lengths }: ResetPlan, eid: number) => {
 };
 
 /** Same as `column[eid].set(value)`, which is slow for the short arrays components hold. */
-const setValues = (column: any, eid: number, value: any) => {
+export const setValues = (column: any, eid: number, value: any) => {
   const { length } = value;
   const size = column[0].length;
   if (!Array.isArray(value) || length > size || length > 32) {
@@ -345,7 +345,7 @@ const hasOwnKeys = (obj: object) => {
   return false;
 };
 
-const markComponentDirty = (state: DeltaDirtyState, world: World, c: WorldComponent, eid: number) => {
+export const markComponentDirty = (state: DeltaDirtyState, world: World, c: WorldComponent, eid: number) => {
   let buckets: DirtyBucket[] | null = (c as any)[$dirtyBuckets];
   if (buckets === null) {
     const flattened = c.store[$storeFlattened];

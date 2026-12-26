@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { Component, type } from "../../src/Decorators";
+import { Component, defaultValue, type } from "../../src/Decorators";
 import { Schema } from "../../src/Schema";
 import { defineQuery } from "../../src/Query";
 import { System, SystemImpl } from "../../src/System";
@@ -22,6 +22,28 @@ class LdPos extends Schema {
 @Component()
 class LdData extends Schema {
   @type("object")
+  o: any;
+}
+
+@Component()
+class LdDefaults extends Schema {
+  @type("number")
+  @defaultValue(7)
+  n: number;
+
+  @type(["float32", 3])
+  @defaultValue([1, 2, 3])
+  v: Float32Array;
+
+  @type("object")
+  @defaultValue({ hp: 1 })
+  o: any;
+}
+
+@Component()
+class LdTyped extends Schema {
+  @type("object")
+  @defaultValue(new Float32Array([1, 2, 3]))
   o: any;
 }
 
@@ -305,5 +327,83 @@ describe("values and text", () => {
     addComponent(host, LdData, eid);
     host(LdData, eid).o = [holes, new Array(3), [], [1]];
     expectSame(deserializeWorld(serializeWorld(SerialMode.BINARY, host), createWorld(32)), host);
+  });
+});
+
+describe("defaults in JSON snapshots", () => {
+  const snapshot = (components: any) => {
+    const host = createWorld(32);
+    addComponent(host, LdDefaults, addEntity(host));
+    const payload: any = JSON.parse(JSON.stringify(serializeWorld(SerialMode.JSON, host)));
+    payload.entities[0].components = components;
+    return payload;
+  };
+  const values = (world: World) => {
+    const { n, v, o } = world(LdDefaults).store as any;
+    return { n: n[0], v: [...v[0]], o: o[0] };
+  };
+
+  test.each([
+    [{}, { n: 7, v: [1, 2, 3], o: { hp: 1 } }],
+    [{ n: 2 }, { n: 2, v: [1, 2, 3], o: { hp: 1 } }],
+    [
+      { v: [9], o: null },
+      { n: 7, v: [9, 2, 3], o: null },
+    ],
+  ])("%j", (data, expected) => {
+    const world = deserializeWorld(snapshot({ LdDefaults: data }), createWorld(32));
+    expect(values(world)).toEqual(expected);
+  });
+
+  test("loaded entities do not share a default", () => {
+    const payload = snapshot({ LdDefaults: {} });
+    const [a, b] = [0, 1].map(() => deserializeWorld(payload, createWorld(32))(LdDefaults).store as any);
+    expect(a.o[0]).not.toBe(b.o[0]);
+  });
+
+  test("a value that cannot be written leaves the defaults after it", () => {
+    const world = createWorld(32);
+    const payload = snapshot({ LdDefaults: { v: [4], unknown: 1, n: 2, o: null } });
+    expect(() => deserializeWorld(payload, world)).toThrow();
+    expect(values(world)).toEqual({ n: 7, v: [4, 2, 3], o: { hp: 1 } });
+  });
+
+  test("entities loaded into one world do not share a default", () => {
+    const payload = snapshot({ LdDefaults: {} });
+    const host = createWorld(32);
+    addEntity(host);
+    addEntity(host);
+    const two: any = JSON.parse(JSON.stringify(serializeWorld(SerialMode.JSON, host)));
+    two.entities = [0, 1].map((entityId) => ({ ...payload.entities[0], entityId }));
+    const { o } = deserializeWorld(two, createWorld(32))(LdDefaults).store as any;
+    expect(o[0]).toEqual({ hp: 1 });
+    expect(o[1]).toEqual({ hp: 1 });
+    expect(o[0]).not.toBe(o[1]);
+  });
+
+  test("a plain array replaces a typed array default", () => {
+    const world = deserializeWorld(snapshot({ LdTyped: { o: [9] } }), createWorld(32));
+    const { o } = world(LdTyped).store as any;
+    expect(o[0]).toEqual([9]);
+  });
+
+  test("an entity listed twice, broken the second time, keeps what it had", () => {
+    const world = createWorld(32);
+    const payload = snapshot({ LdDefaults: { n: 2, o: { hp: 5 } } });
+    payload.entities.push({ ...payload.entities[0], components: { LdDefaults: { v: [4], unknown: 1 } } });
+    expect(() => deserializeWorld(payload, world)).toThrow();
+    expect(values(world)).toEqual({ n: 2, v: [4, 2, 3], o: { hp: 5 } });
+  });
+
+  test("a delta after a failed load has what was loaded", () => {
+    const world = createWorld(32);
+    const eid = addEntity(world);
+    const serializer = createDeltaSerializer(world);
+    const replica = deserializeWorld(serializer.serialize(), createWorld(32));
+    expect(() => deserializeWorld(snapshot({ LdDefaults: { n: 2, unknown: 1 } }), world)).toThrow();
+    applyDelta(serializer.serialize(), replica);
+    expect(hasComponent(replica, LdDefaults, eid)).toBe(hasComponent(world, LdDefaults, eid));
+    expect(values(replica)).toEqual(values(world));
+    expect(values(replica).n).toBe(2);
   });
 });

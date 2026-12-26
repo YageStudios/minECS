@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
+import type { KeyCodec } from "./ValueCodec";
 
 /****************************************************
  *
@@ -281,6 +282,21 @@ export const writeVarint = (where: number, value: number): number => {
 /** Varint of `length * 2 + wide`, then one byte per UTF-16 code unit, or two when a unit does not fit in one. */
 export const writeText = (where: number, str: string): number => {
   const length = str.length;
+  if (length < 64) {
+    // Checked while writing.
+    if (where + length >= scratchBytes!.length) reserve(where, length + 1);
+    const bytes = scratchBytes!;
+    let i = 0;
+    for (; i < length; i++) {
+      const unit = str.charCodeAt(i);
+      if (unit > 0xff) break;
+      bytes[where + 1 + i] = unit;
+    }
+    if (i === length) {
+      bytes[where] = length * 2;
+      return where + 1 + length;
+    }
+  }
   let wide = 0;
   for (let i = 0; i < length; i++) {
     if (str.charCodeAt(i) > 0xff) {
@@ -303,6 +319,8 @@ export const writeText = (where: number, str: string): number => {
 export class Reader {
   /** Objects read so far, for references to them. */
   objects: object[] = [];
+  /** The key lists that objects refer to, by number. */
+  shapes: Map<number, KeyCodec> = new Map();
   /** Looks up an object the receiving world already holds. */
   held: ((column: number, eid: number, id: number) => object | undefined) | null = null;
 
