@@ -341,11 +341,13 @@ describe("Delta serializer uncovered entity-diff branches", () => {
     const full = delta.serialize();
     const clone = createWorld();
     deserializeWorld(full, clone);
+    applyDelta(delta.serialize(), clone);
 
     // Mark dirty but keep value semantically unchanged.
     const unchangedRef = world(GapObjDelta, eid).data;
     unchangedRef.b.c = 2;
     const unchanged = delta.serialize();
+    applyDelta(unchanged, clone);
 
     // Mark dirty and mutate deeply.
     const changedRef = world(GapObjDelta, eid).data;

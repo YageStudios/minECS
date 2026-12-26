@@ -320,6 +320,27 @@ describe("lockstep fuzz", () => {
     });
   });
 
+  test.each(SNAPSHOT_MODES)("%s snapshots taken inside frames, whose peers then follow running deltas", (mode) => {
+    eachSeed(() => {
+      const host = createWorld(SIZE);
+      const deltas = createDeltaSerializer(host);
+      let peers = [deserializeWorld(deltas.serialize(), createWorld(SIZE))];
+      for (let f = 0; f < FRAMES; f++) {
+        execute(host, commands());
+        const joiner = rand() < 0.2 ? join(host, mode, createWorld(SIZE)) : null;
+        frame(host, commands());
+        if (joiner) peers = [peers[0], joiner];
+        const delta = deltas.serialize();
+        for (const peer of peers) {
+          applyDelta(delta, peer);
+          expectSame(peer, host);
+          // Reading a query commits removals on the replica only
+          if (rand() < 0.3) simQuery(peer);
+        }
+      }
+    });
+  });
+
   test("delta replicas at different send rates, a relay, and a replica that takes over", () => {
     eachSeed(() => {
       const host = createWorld(SIZE);

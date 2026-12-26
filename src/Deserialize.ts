@@ -1,4 +1,4 @@
-import { $staleEntities } from "./Internal";
+import { $received, $staleEntities } from "./Internal";
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 /* eslint-disable prefer-const */
 import { Base64 } from "js-base64";
@@ -505,15 +505,20 @@ type QueryData = {
  * Updates (or creates) the world's queries from serialized data. Returns the set of queries the
  * payload described and whether the world's list of queries changed.
  */
-const applyQueries = (world: World, data: QueryData[]): { seen: Set<Query>; created: boolean } => {
+const applyQueries = (world: World, data: QueryData[], isDelta = false): { seen: Set<Query>; created: boolean } => {
   const seen = new Set<Query>();
   let created = false;
   for (let i = 0; i < data.length; i++) {
     const d = data[i];
     let query = world.queryMap.get(d.name);
     if (query) {
-      query.reset(d.dense);
-      query.toRemove.reset(d.toRemoveDense);
+      if (isDelta) {
+        query.sync(d.dense);
+        query.toRemove.sync(d.toRemoveDense);
+      } else {
+        query.reset(d.dense);
+        query.toRemove.reset(d.toRemoveDense);
+      }
       query.masks = d.masks;
       query.generations = d.generations;
       query.queryKey = d.queryKey;
@@ -681,6 +686,9 @@ const toViews = (buffer: ArrayBuffer | ArrayBufferView) => {
   return { view: new DataView(buffer), bytes: new Uint8Array(buffer) };
 };
 
+const readerAt = (view: DataView, where: number) =>
+  new Reader(view, new Uint8Array(view.buffer, view.byteOffset, view.byteLength), where);
+
 /**
  * Reads the world size from a binary payload's header, or returns null for a header-only (empty v4)
  * payload. Throws on an unsupported version.
@@ -690,6 +698,7 @@ const readPayloadSize = (view: DataView): number | null => {
   if (version < SERIALIZER_MIN_VERSION || version > SERIALIZER_VERSION) {
     throw new Error(`Mismatched serializer version: ${version}, expected: ${SERIALIZER_VERSION}`);
   }
+  const mode = view.getUint8(2);
   let where = 3;
   if (where >= view.byteLength) return null;
   let wide = false;
@@ -698,6 +707,15 @@ const readPayloadSize = (view: DataView): number | null => {
     where += 1;
     if (width !== 2 && width !== 4) throw new Error(`minECS - invalid index width ${width}`);
     wide = width === 4;
+  }
+  if (version >= 6 && mode) {
+    const reader = readerAt(view, where);
+    reader.varint();
+    if (mode === 2) {
+      reader.varint();
+      return reader.varint();
+    }
+    where = reader.where;
   }
   const step = wide ? 4 : 2;
   // entity list, free list, cursor, then size
@@ -718,72 +736,40 @@ const assertFits = (world: World, size: number) => {
   }
 };
 
-export const deserializeFromBuffer = (
-  world: World,
-  buffer: ArrayBuffer | ArrayBufferView,
-  options?: { skipStoreReset?: boolean },
-) => {
-  const { view, bytes } = toViews(buffer);
+/** Everything in a payload except masks and values. */
+type PayloadHeader = {
+  dense: number[];
+  removed: number[];
+  entityCursor: number;
+  size: number;
+  bitflag: number;
+  frame: number;
+  layout: ComponentLayoutEntry[];
+  queries: QueryData[];
+  dirty: string[];
+};
 
-  const payloadSize = readPayloadSize(view);
-  if (payloadSize !== null) assertFits(world, payloadSize);
-  (world as any)[$staleEntities] = undefined;
+/** What a replica keeps of its last delta. Not the live lists, since reading a query changes those. */
+type Received = { sequence: number; header: PayloadHeader };
 
-  let where = 0;
-
-  const version = view.getUint16(where);
-  where += 2;
-
-  // skip mode byte (0 = full, 1 = delta)
-  where += 1;
-
-  if (where >= view.byteLength) {
-    // Header-only payload: older serializers wrote an empty world this way.
-    clearEntities(world);
-    resyncDeltaConsumers(world);
-    return;
-  }
-
-  // v5 adds an index width byte (2 or 4); v4 always used 2.
-  let wide = false;
-  if (version >= 5) {
-    const width = view.getUint8(where);
-    where += 1;
-    if (width !== 2 && width !== 4) throw new Error(`minECS - invalid index width ${width}`);
-    wide = width === 4;
-  }
-
-  let entityDense: number[];
-  [where, entityDense] = readDenseFromBuffer(where, view, wide);
-  // v4 and v5 deltas keep the receiver's masks, so entities that were removed since the last frame have
-  // their component bits cleared here (otherwise they would still report components, and pass them on to
-  // whatever entity reuses the id).
-  const previousDense = version < 6 && options?.skipStoreReset ? world.entitySparseSet.dense.slice() : null;
-  world.entitySparseSet.reset(entityDense);
-  if (previousDense) clearRemovedEntityMasks(world, previousDense);
-
+const readHeader = (
+  view: DataView,
+  bytes: Uint8Array,
+  where: number,
+  version: number,
+  wide: boolean,
+): [number, PayloadHeader] => {
+  const step = wide ? 4 : 2;
+  let dense: number[];
+  [where, dense] = readDenseFromBuffer(where, view, wide);
   let removed: number[];
   [where, removed] = deserializeUintArray(where, view, wide);
-  world.removed = removed;
-
   const entityCursor = readIndex(view, where, wide);
-  where += wide ? 4 : 2;
-
-  world.entityCursor = entityCursor;
-
-  const size = readIndex(view, where, wide);
-  where += wide ? 4 : 2;
-  if (world.size !== size) {
-    world.size = size;
-    updateReuseThreshold(world);
-  }
-
+  const size = readIndex(view, where + step, wide);
+  where += step * 2;
   const bitflag = view.getUint32(where);
-  where += 4;
-
-  const frame = view.getUint32(where);
-  where += 4;
-  world.frame = frame;
+  const frame = view.getUint32(where + 4);
+  where += 8;
 
   const readString = (): string => {
     let str: string;
@@ -797,23 +783,16 @@ export const deserializeFromBuffer = (
 
   const componentMapSize = view.getUint16(where);
   where += 2;
-
   const layout: ComponentLayoutEntry[] = new Array(componentMapSize);
   for (let i = 0; i < componentMapSize; i++) {
-    const componentType = readString();
-    const generationId = view.getUint32(where);
-    where += 4;
-    const bitflag = view.getUint32(where);
-    where += 4;
-    layout[i] = { type: componentType, generationId, bitflag };
+    const type = readString();
+    layout[i] = { type, generationId: view.getUint32(where), bitflag: view.getUint32(where + 4) };
+    where += 8;
   }
-  applyComponentLayout(world, layout, bitflag, !options?.skipStoreReset);
-  if (!options?.skipStoreReset) world.entityMasks = [new Uint32Array(size)];
-  ensureMaskGenerations(world, size);
 
   const queryMapSize = view.getUint16(where);
   where += 2;
-  const queryData: QueryData[] = new Array(queryMapSize);
+  const queries: QueryData[] = new Array(queryMapSize);
   for (let i = 0; i < queryMapSize; i++) {
     const name = readString();
     let dense: number[];
@@ -825,28 +804,142 @@ export const deserializeFromBuffer = (
     [where, masks] = deserializeNumberObject(where, view);
     let generations: number[];
     [where, generations] = deserializeNumberArray(where, view);
-    queryData[i] = { name, queryKey, dense, toRemoveDense, masks, generations };
+    queries[i] = { name, queryKey, dense, toRemoveDense, masks, generations };
   }
-  const { seen, created } = applyQueries(world, queryData);
+
+  const dirtySize = view.getUint16(where);
+  where += 2;
+  const dirty: string[] = new Array(dirtySize);
+  for (let i = 0; i < dirtySize; i++) dirty[i] = readString();
+
+  return [where, { dense, removed, entityCursor, size, bitflag, frame, layout, queries, dirty }];
+};
+
+const patchList = (reader: Reader, list: number[]) => {
+  const length = reader.varint() - 1;
+  if (length < 0) return;
+  if (list.length > length) list.length = length;
+  let at = 0;
+  for (let count = reader.varint(); count; count = reader.varint()) {
+    at += reader.varint();
+    for (; count; count--) list[at++] = reader.varint() - 1;
+  }
+};
+
+/** Brings the header of the previous delta up to date. Doing it twice changes nothing. */
+const patchHeader = (header: PayloadHeader, view: DataView, where: number): number => {
+  const reader = readerAt(view, where);
+  header.entityCursor = reader.varint();
+  header.size = reader.varint();
+  header.bitflag = reader.u32();
+  header.frame = reader.u32();
+  patchList(reader, header.dense);
+  patchList(reader, header.removed);
+  header.queries.forEach((query) => {
+    patchList(reader, query.dense);
+    patchList(reader, query.toRemoveDense);
+  });
+  header.dirty = header.queries.filter(() => reader.varint()).map(({ name }) => name);
+  return reader.where;
+};
+
+export const deserializeFromBuffer = (
+  world: World,
+  buffer: ArrayBuffer | ArrayBufferView,
+  options?: { skipStoreReset?: boolean },
+) => {
+  const { view, bytes } = toViews(buffer);
+
+  const payloadSize = readPayloadSize(view);
+  if (payloadSize !== null) assertFits(world, payloadSize);
+
+  let where = 0;
+
+  const version = view.getUint16(where);
+  where += 2;
+
+  const mode = view.getUint8(where);
+  where += 1;
+
+  if (where >= view.byteLength) {
+    // Header-only payload: older serializers wrote an empty world this way.
+    clearEntities(world);
+    (world as any)[$staleEntities] = undefined;
+    (world as any)[$received] = undefined;
+    resyncDeltaConsumers(world);
+    return;
+  }
+
+  // v5 adds an index width byte (2 or 4); v4 always used 2.
+  let wide = false;
+  if (version >= 5) {
+    const width = view.getUint8(where);
+    where += 1;
+    if (width !== 2 && width !== 4) throw new Error(`minECS - invalid index width ${width}`);
+    wide = width === 4;
+  }
+
+  const isDelta = !!options?.skipStoreReset;
+  let sequence = 0;
+  if (version >= 6 && mode) {
+    const reader = readerAt(view, where);
+    sequence = reader.varint();
+    where = reader.where;
+  }
+
+  let header: PayloadHeader;
+  if (mode === 2) {
+    const received: Received | null | undefined = (world as any)[$received];
+    if (!received || (sequence !== received.sequence && sequence !== received.sequence + 1)) {
+      throw new Error(
+        `minECS - delta ${sequence} does not follow ` +
+          `${received ? `delta ${received.sequence}` : "a payload with whole lists"}; was one skipped?`,
+      );
+    }
+    header = received.header;
+    where = patchHeader(header, view, where);
+  } else [where, header] = readHeader(view, bytes, where, version, wide);
+  (world as any)[$staleEntities] = undefined;
+
+  // v4 and v5 deltas keep the receiver's masks, so entities that were removed since the last frame have
+  // their component bits cleared here (otherwise they would still report components, and pass them on to
+  // whatever entity reuses the id).
+  const previousDense = version < 6 && isDelta ? world.entitySparseSet.dense.slice() : null;
+  if (isDelta) world.entitySparseSet.sync(header.dense);
+  else world.entitySparseSet.reset(header.dense);
+  if (previousDense) clearRemovedEntityMasks(world, previousDense);
+
+  world.removed = header.removed.slice();
+  world.entityCursor = header.entityCursor;
+  const { size } = header;
+  if (world.size !== size) {
+    world.size = size;
+    updateReuseThreshold(world);
+  }
+  world.frame = header.frame;
+
+  applyComponentLayout(world, header.layout, header.bitflag, !isDelta);
+  if (!isDelta) world.entityMasks = [new Uint32Array(size)];
+  ensureMaskGenerations(world, size);
+
+  const { seen, created } = applyQueries(world, header.queries, isDelta);
 
   world.dirtyQueries.clear();
-  const dirtyQueriesSize = view.getUint16(where);
-  where += 2;
-  for (let i = 0; i < dirtyQueriesSize; i++) {
-    world.dirtyQueries.add(world.queryMap.get(readString())!);
-  }
+  for (let i = 0; i < header.dirty.length; i++) world.dirtyQueries.add(world.queryMap.get(header.dirty[i])!);
 
   const savedQueries = detachComponentQueries(world);
   try {
     if (version >= 6) {
-      deserializeEntities(world, new Reader(view, bytes, where), wide, !!options?.skipStoreReset);
+      deserializeEntities(world, new Reader(view, bytes, where), wide, isDelta);
     } else deserializeLegacyEntities(world, where, view, bytes);
   } finally {
     reattachComponentQueries(world, savedQueries, created);
   }
 
   if (seen.size !== world.queryMap.size) recomputeUnseenQueries(world, seen);
-  if (version < 6 || !options?.skipStoreReset) resyncDeltaConsumers(world);
+  if (version < 6 || !isDelta) resyncDeltaConsumers(world);
+  // Full payloads keep nothing: the delta after one has whole lists.
+  (world as any)[$received] = version >= 6 && isDelta ? { sequence, header } : undefined;
 };
 
 /****************************************************
@@ -892,6 +985,7 @@ const linkShared = (world: World, paths: SharedPath[]) => {
 export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) => {
   assertFits(world, serializedWorld.size);
   (world as any)[$staleEntities] = undefined;
+  (world as any)[$received] = undefined;
   world.entityCursor = serializedWorld.entityCursor;
   world.entitySparseSet.reset(serializedWorld.entitySparseSet.dense);
   world.removed = [...serializedWorld.removed];
@@ -985,7 +1079,7 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
 };
 
 const assertNotDelta = (view: DataView) => {
-  if (view.byteLength > 2 && view.getUint8(2) === 1) {
+  if (view.byteLength > 2 && view.getUint8(2) !== 0) {
     throw new Error(
       "minECS - this payload is a delta; apply it with applyDelta to a world that has the payloads before it",
     );
@@ -1029,7 +1123,7 @@ export const applyDelta = (buffer: ArrayBuffer | ArrayBufferView, world: World) 
   const { view } = toViews(buffer);
   // read mode byte after version (2 bytes)
   const mode = view.getUint8(2);
-  if (mode !== 1) {
+  if (mode !== 1 && mode !== 2) {
     throw new Error(`applyDelta expects delta mode (1), got: ${mode}`);
   }
   deserializeFromBuffer(world, buffer, { skipStoreReset: true });

@@ -43,13 +43,15 @@ export class SparseSetImpl {
   }
 
   has(val: number) {
-    return this.dense[this.sparse[val]] === val;
+    const index = this.sparse[val];
+    // Reading `dense[undefined]` is slow.
+    return index === undefined ? val === undefined : this.dense[index] === val;
   }
 
   add(val: number) {
     const dense = this.dense;
     const sparse = this.sparse;
-    if (dense[sparse[val]] === val) return false;
+    if (this.has(val)) return false;
     const index = dense.push(val) - 1;
     // Fast path for in-range non-negative integers; anything else goes through the validated path.
     if (val >>> 0 === val && val < sparse.length) sparse[val] = index;
@@ -59,14 +61,32 @@ export class SparseSetImpl {
 
   remove(val: number) {
     const dense = this.dense;
+    if (!dense.length || !this.has(val)) return;
     const sparse = this.sparse;
     const index = sparse[val];
-    if (dense[index] !== val) return;
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const swapped = dense.pop()!;
     if (swapped !== val) {
       dense[index] = swapped;
       sparse[swapped] = index;
+    }
+  }
+
+  /** @internal Same result as `reset(ids)`, writing only what differs. */
+  sync(ids: number[]) {
+    const dense = this.dense;
+    const length = ids.length;
+    if (dense.length > length) dense.length = length;
+    const common = dense.length;
+    for (let i = 0; i < common; i++) {
+      const id = ids[i];
+      if (dense[i] === id && this.sparse[id] === i) continue;
+      dense[i] = id;
+      this.setIndex(id, i);
+    }
+    for (let i = common; i < length; i++) {
+      dense.push(ids[i]);
+      this.setIndex(ids[i], i);
     }
   }
 

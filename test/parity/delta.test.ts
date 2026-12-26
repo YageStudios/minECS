@@ -303,6 +303,7 @@ describe("delta: values", () => {
     for (let i = 0; i < 10; i++) spawn(world, i);
     const { sync } = link(world);
     sync();
+    sync();
     const idle = sync();
     world(DtPos, 3).x = 77;
     expect(sync()).toBeGreaterThan(idle);

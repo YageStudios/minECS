@@ -67,4 +67,28 @@ describe("SparseSet", () => {
     expect(set.dense.length).toBe(0);
     expect(set.has(1)).toBe(false);
   });
+
+  test("sync gives the same set as reset", () => {
+    const lists = [[1, 2, 3], [1, 2, 3, 9], [3, 2], [], [5, 5], [5], [40, 5, 1]];
+    const synced = SparseSet(4);
+    const reset = SparseSet(4);
+    for (const list of lists) {
+      synced.sync(list);
+      reset.reset(list);
+      expect([...synced.dense]).toEqual(list);
+      for (let id = 0; id < 50; id++) expect([id, synced.has(id)]).toEqual([id, reset.has(id)]);
+      if (list.length) synced.remove(list[0]);
+      if (list.length) reset.remove(list[0]);
+      expect([...synced.dense]).toEqual([...reset.dense]);
+    }
+  });
+
+  test("ids outside the index", () => {
+    const set = SparseSet(2);
+    set.add(1);
+    expect([set.has(9), set.has(-1), set.has(0.5), set.has(undefined as any)]).toEqual([false, false, false, true]);
+    expect(set.add(undefined as any)).toBe(false);
+    set.remove(9);
+    expect([...set.dense]).toEqual([1]);
+  });
 });

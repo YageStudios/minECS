@@ -181,10 +181,11 @@ export const queryAddEntity = (q: Query, eid: number) => {
 
 export const queryCheckEntity = (world: World, q: QueryMasks, eid: number) => {
   const { masks, generations } = q;
+  const entityMasks = world.entityMasks;
   for (let i = 0; i < generations.length; i++) {
     const generationId = generations[i];
     const qMask = masks[generationId];
-    const eMask = world["entityMasks"][generationId][eid];
+    const eMask = entityMasks[generationId][eid];
 
     // all
     if (qMask && (eMask & qMask) !== qMask) {

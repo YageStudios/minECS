@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import { Component, defaultValue, type } from "../../src/Decorators";
 import { Schema } from "../../src/Schema";
+import { defineQuery } from "../../src/Query";
 import type { World } from "../../src/Types";
 import { SerialMode } from "../../src/Types";
 import { addComponent, addEntity, createWorld, disableComponent, removeComponent, removeEntity } from "../../src/World";
@@ -412,6 +413,7 @@ describe("delta replicas share what the source shares", () => {
     const b = spawn(world, { o: { again: o.inner } });
     const { sync } = link(world);
     sync();
+    sync();
     const idle = sync();
     void world(ShA, a).o;
     expect(sync()).toBe(idle);
@@ -633,6 +635,20 @@ describe("delta replicas share what the source shares", () => {
     world(ShA, a).o = { hp: 1 };
     serializer.serialize();
     world(ShA, b).o = world(ShA, a).o;
+    const delta = serializer.serialize();
+    expect(() => applyDelta(delta, replica)).toThrow("was one skipped?");
+  });
+
+  test("a replica that missed a delta before one with whole lists", () => {
+    const world = createWorld(20);
+    const [a, b] = [spawn(world), spawn(world)];
+    const serializer = createDeltaSerializer(world);
+    const replica = deserializeWorld(serializer.serialize(), createWorld(20));
+    const o = { hp: 1 };
+    world(ShA, a).o = o;
+    serializer.serialize();
+    world(ShA, b).o = o;
+    defineQuery([ShA, ShB])(world);
     const delta = serializer.serialize();
     expect(() => applyDelta(delta, replica)).toThrow("does not have; was one skipped?");
   });

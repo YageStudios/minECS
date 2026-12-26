@@ -49,6 +49,7 @@ const $accessorCtor = Symbol("accessorCtor");
 const $defaults = Symbol("defaults");
 const $resetColumns = Symbol("resetColumns");
 const $writeTargets = Symbol("writeTargets");
+const $dirtyBuckets = Symbol("dirtyBuckets");
 
 /**
  * Pre-seeds the lazily-populated per-component caches so every WorldComponent shares one
@@ -61,6 +62,7 @@ export const prepareWorldComponent = (worldComponent: WorldComponent): WorldComp
   wc[$defaults] = undefined;
   wc[$resetColumns] = null;
   wc[$writeTargets] = null;
+  wc[$dirtyBuckets] = null;
   return worldComponent;
 };
 
@@ -267,7 +269,10 @@ const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
       if (key === "type") continue;
       const value = probe[key];
       const column = (c.store as any)[key];
-      entries.push([key, value, value !== null && typeof value === "object", column, !!column[$parentArray]]);
+      const isSubarray = !!column[$parentArray];
+      // set() copies the values of a fixed array.
+      const needsClone = !isSubarray && value !== null && typeof value === "object";
+      entries.push([key, value, needsClone, column, isSubarray]);
     }
   }
   (c as any)[$defaults] = entries;
@@ -302,7 +307,12 @@ const resetColumnsFor = (columns: any[], eid: number) => {
     const ta = columns[i];
     if (ta[$fauxStore]) ta[eid] = undefined;
     else if (ArrayBuffer.isView(ta)) (ta as any)[eid] = 0;
-    else ta[eid].fill(0);
+    else {
+      // Faster than fill() for the short arrays components hold.
+      const values = ta[eid];
+      if (values.length > 32) values.fill(0);
+      else for (let j = 0; j < values.length; j++) values[j] = 0;
+    }
   }
 };
 
@@ -313,15 +323,14 @@ const hasOwnKeys = (obj: object) => {
   return false;
 };
 
-const markComponentDirty = (state: DeltaDirtyState, world: World, store: Store, eid: number) => {
-  const flattened = store[$storeFlattened];
-  if (flattened.length) {
-    for (let i = 0; i < flattened.length; i++) {
-      markBucket(getDirtyBucket(state, world, flattened[i]), eid);
-    }
-  } else {
-    markBucket(getDirtyBucket(state, world, store), eid);
+const markComponentDirty = (state: DeltaDirtyState, world: World, c: WorldComponent, eid: number) => {
+  let buckets: DirtyBucket[] | null = (c as any)[$dirtyBuckets];
+  if (buckets === null) {
+    const flattened = c.store[$storeFlattened];
+    const columns: Store[] = flattened.length ? flattened : [c.store];
+    buckets = (c as any)[$dirtyBuckets] = columns.map((column) => getDirtyBucket(state, world, column));
   }
+  for (let i = 0; i < buckets.length; i++) markBucket(buckets[i], eid);
 };
 
 /** `toArray`: the field's schema is an array, so a typed-array override is passed to Ajv as a plain array. */
@@ -413,6 +422,48 @@ const copyOverrides = (overrides: any, { keys, toArray }: WritePlan) => {
   return input;
 };
 
+/** Moves an entity in or out of the queries of a component that was just added or removed, and runs their hooks. */
+const updateQueries = (world: World, c: WorldComponent, eid: number) => {
+  const { generationId, queries } = c;
+  const systemQueryMap = world.systemQueryMap;
+  const mask = world.entityMasks[generationId][eid];
+  // Hooks can change masks, so `mask` is only used until one has run.
+  let hooked = false;
+  let cleanupGroups: SystemImpl[][] | null = null;
+
+  // todo: archetype graph
+  for (let qi = 0; qi < queries.length; qi++) {
+    const q = queries[qi];
+    const generations = q.generations;
+    let match: boolean;
+    if (!hooked && generations.length === 1 && generations[0] === generationId) {
+      const needed = q.masks[generationId];
+      match = (mask & needed) === needed;
+    } else match = queryCheckEntity(world, q, eid);
+    if (!match && !q.has(eid) && !(q.toRemove.dense.length && q.toRemove.has(eid))) continue;
+    // remove this entity from toRemove if it exists in this query
+    q.toRemove.remove(eid);
+    if (match) {
+      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
+      membershipEpoch++;
+      if (queryAddEntity(q, eid)) {
+        const systems = systemQueryMap.get(q.queryKey);
+        if (systems) {
+          hooked = true;
+          for (let si = 0; si < systems.length; si++) {
+            systems[si].init?.(world, eid);
+          }
+        }
+      }
+    } else if (queryRemoveEntity(world, q, eid)) {
+      const systems = systemQueryMap.get(q.queryKey);
+      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
+    }
+  }
+
+  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+};
+
 export function addComponent<T>(
   world: World,
   component: Constructor<T>,
@@ -429,7 +480,7 @@ export function addComponent<T>(
     registerComponent(world, schema);
     c = world.componentMap.get(schema)!;
   }
-  const { generationId, bitflag, queries, store } = c;
+  const { generationId, bitflag } = c;
   const entityMasks = world.entityMasks[generationId];
   if ((entityMasks[eid] & bitflag) === bitflag) return;
 
@@ -449,7 +500,7 @@ export function addComponent<T>(
 
   // Marked before writing, since a write that throws may already have changed values.
   const deltaState = getDeltaHolder(world).state;
-  if (deltaState) markComponentDirty(deltaState, world, store, eid);
+  if (deltaState) markComponentDirty(deltaState, world, c, eid);
 
   // Zero out each property value
   if (reset !== false) {
@@ -480,32 +531,7 @@ export function addComponent<T>(
   entityMasks[eid] |= bitflag;
   if (deltaState) markBucket(deltaState.entities, eid);
 
-  const systemQueryMap = world.systemQueryMap;
-  let cleanupGroups: SystemImpl[][] | null = null;
-
-  for (let qi = 0; qi < queries.length; qi++) {
-    const q = queries[qi];
-    // remove this entity from toRemove if it exists in this query
-    q.toRemove.remove(eid);
-    const match = queryCheckEntity(world, q, eid);
-    if (match) {
-      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
-      membershipEpoch++;
-      if (queryAddEntity(q, eid)) {
-        const systems = systemQueryMap.get(q.queryKey);
-        if (systems) {
-          for (let si = 0; si < systems.length; si++) {
-            systems[si].init?.(world, eid);
-          }
-        }
-      }
-    } else if (queryRemoveEntity(world, q, eid)) {
-      const systems = systemQueryMap.get(q.queryKey);
-      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
-    }
-  }
-
-  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+  updateQueries(world, c, eid);
 }
 
 const tryValidate = (schema: typeof Schema, overrides: { [key: string]: any }) => {
@@ -549,7 +575,7 @@ export const removeComponent = (world: World, component: typeof Schema, eid: num
   if (!world.entitySparseSet.has(eid)) throw new Error("minECS - entity does not exist in the world.");
   const c = lookupComponent(world, component);
   if (c === undefined) return;
-  const { generationId, bitflag, queries, store } = c;
+  const { generationId, bitflag } = c;
   const entityMasks = world.entityMasks[generationId];
   if ((entityMasks[eid] & bitflag) !== bitflag) return;
 
@@ -559,40 +585,14 @@ export const removeComponent = (world: World, component: typeof Schema, eid: num
 
   // Track membership removals for delta serializers.
   if (deltaState) {
-    markComponentDirty(deltaState, world, store, eid);
+    markComponentDirty(deltaState, world, c, eid);
     markBucket(deltaState.entities, eid);
   }
 
   // Remove flag from entity bitmask
   entityMasks[eid] &= ~bitflag;
 
-  const systemQueryMap = world.systemQueryMap;
-  let cleanupGroups: SystemImpl[][] | null = null;
-
-  // todo: archetype graph
-  for (let qi = 0; qi < queries.length; qi++) {
-    const q = queries[qi];
-    // remove this entity from toRemove if it exists in this query
-    q.toRemove.remove(eid);
-    const match = queryCheckEntity(world, q, eid);
-    if (match) {
-      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
-      membershipEpoch++;
-      if (queryAddEntity(q, eid)) {
-        const systems = systemQueryMap.get(q.queryKey);
-        if (systems) {
-          for (let si = 0; si < systems.length; si++) {
-            systems[si].init?.(world, eid);
-          }
-        }
-      }
-    } else if (queryRemoveEntity(world, q, eid)) {
-      const systems = systemQueryMap.get(q.queryKey);
-      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
-    }
-  }
-
-  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+  updateQueries(world, c, eid);
 };
 
 /****************************************************
@@ -1173,7 +1173,9 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
   const worldFn = <T extends Schema>(schema: Constructor<T>, eid?: number): T | WorldComponent => {
     let component = world.componentList[(schema as unknown as typeof Schema).index];
     if (component === undefined || component.schema !== (schema as unknown as typeof Schema)) {
-      component = world.componentMap.get(schema as unknown as typeof Schema) ?? unregistered(world, schema as unknown as typeof Schema);
+      component =
+        world.componentMap.get(schema as unknown as typeof Schema) ??
+        unregistered(world, schema as unknown as typeof Schema);
     }
 
     if (eid === undefined) {

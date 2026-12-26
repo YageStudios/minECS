@@ -17,6 +17,8 @@ export type DeltaConsumer = {
   entities: number[] | null;
   /** Set when a snapshot is loaded: every id of every column is compared. */
   resync: boolean;
+  /** Set when a full payload is written: whoever loads it differs from the shadows in the pending ids. */
+  resend: boolean;
 };
 
 export type DeltaDirtyState = {
@@ -158,12 +160,13 @@ export const clearConsumer = (consumer: DeltaConsumer) => {
   consumer.dirty.clear();
   consumer.entities = [];
   consumer.resync = false;
+  consumer.resend = false;
 };
 
 /** Registers a delta serializer, activating tracking on first use. */
 export const addDeltaConsumer = (world: World): DeltaConsumer => {
   activateDeltaDirtyTracking(world);
-  const consumer: DeltaConsumer = { dirty: new Map(), entities: [], resync: false };
+  const consumer: DeltaConsumer = { dirty: new Map(), entities: [], resync: false, resend: false };
   getState(world)!.consumers.push(typeof WeakRef === "undefined" ? { deref: () => consumer } : new WeakRef(consumer));
   return consumer;
 };
@@ -177,4 +180,10 @@ export const removeDeltaConsumer = (world: World, consumer: DeltaConsumer) => {
 export const resyncDeltaConsumers = (world: World) => {
   const state = getState(world);
   if (state) for (const consumer of liveConsumers(state)) consumer.resync = true;
+};
+
+/** Makes every delta serializer send its pending ids without comparing them. */
+export const resendDeltaConsumers = (world: World) => {
+  const state = getState(world);
+  if (state) for (const consumer of liveConsumers(state)) consumer.resend = true;
 };

@@ -25,6 +25,9 @@ export const $drawing = Symbol("drawing");
 /** Code-unit order. localeCompare depends on the locale, and component bits and system order on this. */
 export const compareNames = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** Lists and layout a replica got from its last delta, which the next one can patch. */
+export const $received = Symbol("received");
+
 export const WORLD_INTERNAL_SLOTS: symbol[] = [
   $bitTable,
   $stepSystems,
@@ -36,4 +39,5 @@ export const WORLD_INTERNAL_SLOTS: symbol[] = [
   $capacity,
   $staleEntities,
   $drawing,
+  $received,
 ];

@@ -21,6 +21,7 @@ import {
   clearConsumer,
   consumeDeltaDirtyTracking,
   removeDeltaConsumer,
+  resendDeltaConsumers,
   type DeltaConsumer,
 } from "./DeltaTracking";
 import { $capacity, $serialPlan } from "./Internal";
@@ -48,6 +49,10 @@ type DeltaShadows = {
   /** Flat copy per number column. */
   numbers: Map<Store, NumberArray>;
   values: ValueShadows;
+  /** Entity list, free list, then members and pending removals per query. Null until a delta has sent them. */
+  lists: number[][] | null;
+  /** Components and queries as last sent. */
+  layout: string;
 };
 
 /** An object value as last sent. */
@@ -79,6 +84,8 @@ const createShadows = (): DeltaShadows => ({
   masks: [],
   numbers: new Map(),
   values: { columns: new Map(), props: [], pids: [], sent: [], holders: new Map() },
+  lists: null,
+  layout: "",
 });
 
 // v3: sparse-set indices are rebuilt from `dense` on load (no longer serialized) and the
@@ -90,6 +97,7 @@ const createShadows = (): DeltaShadows => ({
 // entities. Worlds of up to 65535 entities keep the v4 two-byte layout. v4 payloads are still read.
 // v6: component masks are sent separately from values, so deltas carry removals and reused ids and full
 // payloads carry values left behind by removed components. Object values use ValueCodec instead of JSON.
+// Deltas have a sequence number after the width byte, and mode 2 ones patch the lists of the one before.
 // v4 and v5 payloads are still read.
 export const SERIALIZER_VERSION = 6;
 /** Oldest payload version deserialization still accepts. */
@@ -367,6 +375,7 @@ const findChangedValues = (
   limit: number,
   capacity: number,
   force: boolean,
+  resend: boolean,
 ): (Set<number> | undefined)[] => {
   const { props, sent, holders } = values;
   const changed: (Set<number> | undefined)[] = [];
@@ -430,7 +439,10 @@ const findChangedValues = (
       }
     }
     if (sameBytes && sameObjects) {
-      if (send) (changed[column] ??= new Set()).add(eid);
+      if (send) {
+        if (resend) follow(before!.objects, slot);
+        (changed[column] ??= new Set()).add(eid);
+      }
       return;
     }
 
@@ -484,15 +496,15 @@ const findChangedValues = (
       if (dirty) {
         for (let i = 0; i < dirty.length; i++) {
           const eid = dirty[i];
-          if (eid >= 0 && eid < capacity && Number.isInteger(eid)) visit(column, eid, force);
+          if (eid >= 0 && eid < capacity && Number.isInteger(eid)) visit(column, eid, force || resend);
         }
       }
       if (dirty !== null && !force) continue;
-      for (let eid = 0; eid < limit; eid++) visit(column, eid, force && dirty === null);
+      for (let eid = 0; eid < limit; eid++) visit(column, eid, (force || resend) && dirty === null);
     } else for (let eid = 0; eid < limit; eid++) visit(column, eid, force);
   }
   // Also visits slots added during the loop.
-  for (const slot of queue) visit(Math.floor(slot / capacity), slot % capacity, false);
+  for (const slot of queue) visit(Math.floor(slot / capacity), slot % capacity, resend);
   return changed;
 };
 
@@ -533,8 +545,8 @@ const heldObjects = (
 
 /**
  * Writes the masks and values that differ from the shadows (or from a new world when there are none), and
- * updates the shadows. Full payloads cover every id up to the cursor, deltas the pending ids. `force`
- * sends pending values without comparing them.
+ * updates the shadows. Full payloads cover every id up to the cursor, deltas the pending ids. `failed`
+ * and `pending.resend` send pending values without comparing them.
  */
 const serializeEntities = (
   world: World,
@@ -542,12 +554,14 @@ const serializeEntities = (
   wide: boolean,
   shadows: DeltaShadows | null,
   pending: DeltaConsumer | null,
-  force: boolean,
+  failed: boolean,
 ): number => {
   const capacity: number = (world as any)[$capacity] ?? world.size;
   const eidBytes = wide ? 4 : 2;
   const writeEid = wide ? INDEX_IO.Uint32.write : INDEX_IO.Uint16.write;
   const everything = pending !== null && pending.resync;
+  const resend = pending !== null && pending.resend;
+  const force = failed || resend;
   const isValid = (eid: number) => eid >= 0 && eid < capacity && Number.isInteger(eid);
   // null means every id below `limit`.
   const limit = pending ? capacity : Math.min(world.entityCursor, capacity);
@@ -585,7 +599,9 @@ const serializeEntities = (
   // component values
   const columns = getSerialPlan(world);
   const values = shadows ? shadows.values : null;
-  const changedValues = values && findChangedValues(columns, values, where, pending, limit, capacity, force);
+  const changedValues =
+    values &&
+    findChangedValues(columns, values, where, pending, limit, capacity, failed || (resend && everything), resend);
   const table = createObjectTable(values && heldObjects(values, changedValues!, capacity));
   reserve(where, 2);
   const columnCountWhere = where;
@@ -965,35 +981,70 @@ const serializeQueryToBuffer = (query: Query, where: number, wide: boolean) => {
   return where;
 };
 
-/** Serializes into the shared scratch buffer and returns the number of bytes written. */
-const serializeWorldToScratch = (
-  world: World,
-  maxBytes = 20000000,
-  shadows: DeltaShadows | null = null,
-  pending: DeltaConsumer | null = null,
-  force = false,
-) => {
-  getScratch(maxBytes);
-  // Ids are below `size` and the cursor is at most `size`, so 16 bits suffice (with 0xffff left free
-  // as the missing-slot marker) while size fits in 16 bits.
-  // Deltas can also reach ids above `size` after a smaller world was loaded.
-  const wide =
-    world.size > 0xffff || world.entityCursor > 0xffff || (pending !== null && (world as any)[$capacity] > 0xffff);
+/** The world's id lists, in the order of `DeltaShadows.lists`. */
+const listsOf = (world: World): number[][] => {
+  const lists = [world.entitySparseSet.dense, world.removed];
+  world.queryMap.forEach((query) => lists.push(query.dense, query.toRemove.dense));
+  return lists;
+};
 
-  let where = 0;
+const layoutOf = (world: World): string =>
+  JSON.stringify([
+    Array.from(world.componentMap, ([schema, c]) => [schema.type, c.generationId, c.bitflag]),
+    Array.from(world.queryMap, ([name, q]) => [name, q.queryKey, q.masks, q.generations]),
+  ]);
 
-  reserve(where, 4);
-  scratchView!.setUint16(where, SERIALIZER_VERSION);
-  where += 2;
+/**
+ * Writes what changed in `list` and updates `sent`: 0 when nothing did, else the length + 1 and runs of
+ * (count, ids skipped, ids + 1), ended by a count of 0.
+ */
+const serializeListPatch = (list: number[], sent: number[], where: number) => {
+  const { length } = list;
+  const common = Math.min(length, sent.length);
+  const differs = (i: number) => i >= common || sent[i] !== (list[i] ?? -1);
+  let done = -1;
+  for (let i = 0; i < length; i++) {
+    if (!differs(i)) continue;
+    let end = i + 1;
+    // Short gaps cost less than a new run.
+    for (let j = end; j < length && j - end <= 2; j++) if (differs(j)) end = j + 1;
+    if (done < 0) {
+      where = writeVarint(where, length + 1);
+      done = 0;
+    }
+    where = writeVarint(where, end - i);
+    where = writeVarint(where, i - done);
+    for (; i < end; i++) {
+      const id = list[i] ?? -1;
+      sent[i] = id;
+      where = writeVarint(where, id + 1);
+    }
+    done = end;
+  }
+  if (done < 0) {
+    if (length === sent.length) return writeVarint(where, 0);
+    where = writeVarint(where, length + 1);
+  }
+  sent.length = length;
+  return writeVarint(where, 0);
+};
 
-  // mode byte: 0 = full, 1 = delta
-  scratchView!.setUint8(where, pending ? 1 : 0);
-  where += 1;
+const serializeListPatches = (world: World, where: number, sent: number[][]) => {
+  where = writeVarint(where, world.entityCursor);
+  where = writeVarint(where, world.size);
+  reserve(where, 8);
+  scratchView!.setUint32(where, world.bitflag);
+  scratchView!.setUint32(where + 4, world.frame);
+  where += 8;
+  const lists = listsOf(world);
+  for (let i = 0; i < lists.length; i++) where = serializeListPatch(lists[i], sent[i], where);
+  world.queryMap.forEach((query) => {
+    where = writeVarint(where, world.dirtyQueries.has(query) ? 1 : 0);
+  });
+  return where;
+};
 
-  // index width byte: 2 or 4
-  scratchView!.setUint8(where, wide ? 4 : 2);
-  where += 1;
-
+const serializeListsAndLayout = (world: World, where: number, wide: boolean) => {
   where = serializeSparseSetToBuffer(world.entitySparseSet, where, wide);
   where = serializeUintArray(world.removed, where, wide);
 
@@ -1042,7 +1093,52 @@ const serializeWorldToScratch = (
   where += 2;
   for (let i = 0; i < dirtyQueries.length; i++) where = writeText(where, dirtyQueries[i][0]);
 
-  where = serializeEntities(world, where, wide, shadows, pending, force);
+  return where;
+};
+
+/** Serializes into the shared scratch buffer and returns the number of bytes written. */
+const serializeWorldToScratch = (
+  world: World,
+  maxBytes = 20000000,
+  shadows: DeltaShadows | null = null,
+  pending: DeltaConsumer | null = null,
+  failed = false,
+  sequence = 0,
+) => {
+  getScratch(maxBytes);
+  let patches = false;
+  if (!pending) resendDeltaConsumers(world);
+  else {
+    const layout = layoutOf(world);
+    patches = !failed && !pending.resend && shadows!.lists !== null && shadows!.layout === layout;
+    if (!patches) {
+      shadows!.lists = listsOf(world).map((list) => Array.from(list, (id) => id ?? -1));
+      shadows!.layout = layout;
+    }
+  }
+  // Ids are below `size` and the cursor is at most `size`, so 16 bits suffice (with 0xffff left free
+  // as the missing-slot marker) while size fits in 16 bits.
+  // Deltas can also reach ids above `size` after a smaller world was loaded.
+  const wide =
+    world.size > 0xffff || world.entityCursor > 0xffff || (pending !== null && (world as any)[$capacity] > 0xffff);
+
+  let where = 0;
+
+  reserve(where, 4);
+  scratchView!.setUint16(where, SERIALIZER_VERSION);
+  where += 2;
+
+  // mode byte: 0 = full, 1 = delta, 2 = delta that patches the lists of the one before
+  scratchView!.setUint8(where, patches ? 2 : pending ? 1 : 0);
+  where += 1;
+
+  // index width byte: 2 or 4
+  scratchView!.setUint8(where, wide ? 4 : 2);
+  where += 1;
+
+  if (pending) where = writeVarint(where, sequence);
+  where = patches ? serializeListPatches(world, where, shadows!.lists!) : serializeListsAndLayout(world, where, wide);
+  where = serializeEntities(world, where, wide, shadows, pending, failed);
 
   return where;
 };
@@ -1074,6 +1170,7 @@ export function serializeWorld(serializationType: SerialMode.JSON, world: World)
 export function serializeWorld(serializationType: SerialMode.BASE64, world: World): string;
 export function serializeWorld(serializationType: SerialMode, world: World): SerializedWorld | ArrayBuffer | string {
   if (serializationType === SerialMode.JSON) {
+    resendDeltaConsumers(world);
     const memo = createCloneMemo();
     const entities = serializeToJSON(world, memo);
     const leftovers = serializeLeftovers(world, memo);
@@ -1135,6 +1232,8 @@ export const createDeltaSerializer = (world: World) => {
   let consumer: DeltaConsumer | null = null;
   // Set when serializing threw: the shadows may be ahead, so the next delta does not compare with them.
   let failed = false;
+  // Number of the last delta, which replicas use to notice a skipped one. Never starts over.
+  let sequence = 0;
 
   const serializeToScratch = (maxBytes: number): number => {
     if (!shadows || !consumer) {
@@ -1143,17 +1242,20 @@ export const createDeltaSerializer = (world: World) => {
       consumeDeltaDirtyTracking(world);
       consumer = addDeltaConsumer(world);
       try {
-        return serializeWorldToScratch(world, maxBytes, shadows, null);
+        const length = serializeWorldToScratch(world, maxBytes, shadows, null);
+        consumer.resend = false;
+        return length;
       } catch (e) {
         reset();
         throw e;
       }
     }
     consumeDeltaDirtyTracking(world);
-    const force = failed;
+    const retry = failed;
     failed = true;
-    const length = serializeWorldToScratch(world, maxBytes, shadows, consumer, force);
+    const length = serializeWorldToScratch(world, maxBytes, shadows, consumer, retry, sequence + 1);
     failed = false;
+    sequence++;
     clearConsumer(consumer);
     return length;
   };

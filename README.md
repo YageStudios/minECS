@@ -152,6 +152,10 @@ socket.send(delta.serializeView());
 
 A world can have several delta serializers, and a world that receives deltas can have its own to relay them.
 
+Apply every delta, in order. Entity and query lists are sent as changes to the previous delta, so `applyDelta`
+throws when one was skipped, even one in which nothing changed. Load a full snapshot to recover: the next
+delta after `serializeWorld` carries whole lists again.
+
 Changes are tracked through component accessors. Deltas miss writes made directly to `component.store`, or
 through an array or object that was read from an accessor before the previous delta.
 
