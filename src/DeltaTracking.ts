@@ -74,7 +74,7 @@ export const activateDeltaDirtyTracking = (world: World) => {
 };
 
 /** Empties a bucket and returns its ids. */
-const drainBucket = (bucket: DirtyBucket): Uint32Array => {
+export const drainBucket = (bucket: DirtyBucket): Uint32Array => {
   const ids = bucket.ids.slice(0, bucket.count);
   bucket.count = 0;
   bucket.epoch++;

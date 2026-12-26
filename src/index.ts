@@ -25,7 +25,9 @@ export {
   clearWorldTiming,
   snapshot,
   isComponentRegistered,
+  workerWorld,
   type CreateWorldOptions,
+  type WorkerWorldOptions,
   type EntitySnapshot,
   type WorldSnapshot,
 } from "./World";
@@ -38,4 +40,5 @@ export { System, SystemImpl, DrawSystemImpl } from "./System";
 
 export * from "./Types";
 
+export type { WorldPort, WorldWorker } from "./WorldWorker";
 export { defineQuery } from "./Query";

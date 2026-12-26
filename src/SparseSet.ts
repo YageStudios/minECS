@@ -24,7 +24,7 @@ export class SparseSetImpl {
     this.sparse = new Uint32Array(initialSize);
   }
 
-  private grow(val: number) {
+  protected grow(val: number) {
     const next = new Uint32Array(Math.max(val + 1, this.sparse.length * 2, 8));
     next.set(this.sparse);
     this.sparse = next;

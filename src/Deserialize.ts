@@ -48,6 +48,8 @@ import {
 } from "./World";
 import { $queryOrder, queryAddEntity, queryCheckEntity } from "./Query";
 import { $boundQuery, $boundWorld, type SystemImpl } from "./System";
+import { $markShared } from "./SharedValues";
+import { loadShared, queryKeyOf, workerLink } from "./WorldWorker";
 
 function reviver(key: string, value: any) {
   if (typeof value === "object" && value !== null) {
@@ -291,6 +293,7 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
     const count = reader.u32();
     const bucket = tracking ? getDirtyBucket(tracking, world, prop) : null;
     if (kind === 3) {
+      const markShared: ((eid: number) => void) | undefined = (prop as any)[$markShared];
       for (let i = 0; i < count; i++) {
         const eid = readIndex(view, reader.where, wide);
         reader.where += eidBytes;
@@ -298,6 +301,7 @@ const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelt
         if (eid >= capacity) continue;
         prop[eid] = value;
         if (bucket) markBucket(bucket, eid);
+        if (markShared) markShared(eid);
       }
     } else if (kind === 2) {
       const { id, bytes } = elementIO!;
@@ -429,6 +433,24 @@ const maxGenerationIdOf = (world: World) => {
  ****************************************************/
 
 type ComponentLayoutEntry = { type: string; generationId: number; bitflag: number };
+
+/** The other side of a world with a worker keeps its own layout. */
+const assertSharedLayout = (world: World, entries: ComponentLayoutEntry[]) => {
+  const { componentMap } = world;
+  const same = ({ type, generationId, bitflag }: ComponentLayoutEntry) => {
+    const component = componentMap.get(componentKeyMap.get(type)!);
+    return component !== undefined && component.generationId === generationId && component.bitflag === bitflag;
+  };
+  if (workerLink(world) && !(entries.length === componentMap.size && entries.every(same))) {
+    throw new Error("minECS - a world with a worker can only load worlds with the same components");
+  }
+};
+
+/** Empty masks. A world with a worker keeps its arrays, which the page reads. */
+const resetMasks = (world: World, size: number) => {
+  if (workerLink(world)) world.entityMasks.forEach((masks) => masks.fill(0));
+  else world.entityMasks = [new Uint32Array(size)];
+};
 
 const applyComponentLayout = (
   world: World,
@@ -567,6 +589,11 @@ const systemQueries = (world: World) => {
     if (query && system[$boundWorld] === world) queries.add(query);
   };
   world.systemQueryMap.forEach((systems) => systems.forEach(collect));
+  // Draw systems on the page.
+  workerLink(world)?.memory.draw.forEach(({ types }) => {
+    const query = world.queryMap.get(queryKeyOf(types));
+    if (query) queries.add(query);
+  });
   return queries;
 };
 
@@ -865,7 +892,17 @@ export const deserializeFromBuffer = (
   options?: { skipStoreReset?: boolean },
 ) => {
   const { view, bytes } = toViews(buffer);
+  // The changes in a v6 delta are marked one by one.
+  const isMarked = !!options?.skipStoreReset && view.getUint16(0) >= 6;
+  loadShared(world, !isMarked, () => loadBuffer(world, view, bytes, options));
+};
 
+const loadBuffer = (
+  world: World,
+  view: DataView,
+  bytes: Uint8Array,
+  options: { skipStoreReset?: boolean } | undefined,
+) => {
   const payloadSize = readPayloadSize(view);
   if (payloadSize !== null) assertFits(world, payloadSize);
 
@@ -915,6 +952,7 @@ export const deserializeFromBuffer = (
     header = received.header;
     where = patchHeader(header, view, where);
   } else [where, header] = readHeader(view, bytes, where, version, wide);
+  assertSharedLayout(world, header.layout);
   (world as any)[$staleEntities] = undefined;
 
   // v4 and v5 deltas keep the receiver's masks, so entities that were removed since the last frame have
@@ -935,7 +973,7 @@ export const deserializeFromBuffer = (
   world.frame = header.frame;
 
   applyComponentLayout(world, header.layout, header.bitflag, !isDelta);
-  if (!isDelta) world.entityMasks = [new Uint32Array(size)];
+  if (!isDelta) resetMasks(world, size);
   ensureMaskGenerations(world, size);
 
   const { seen, created } = applyQueries(world, header.queries, isDelta);
@@ -1027,8 +1065,17 @@ const loadPlanFor = (world: World, type: string): LoadPlan => {
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
-export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) => {
+export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) =>
+  loadShared(world, true, () => loadJSON(world, serializedWorld));
+
+const loadJSON = (world: World, serializedWorld: SerializedWorld) => {
   assertFits(world, serializedWorld.size);
+  const layout = serializedWorld.componentMap.map(([type, value]) => ({
+    type,
+    generationId: value.generationId,
+    bitflag: value.bitflag,
+  }));
+  assertSharedLayout(world, layout);
   (world as any)[$staleEntities] = undefined;
   (world as any)[$received] = undefined;
   world.entityCursor = serializedWorld.entityCursor;
@@ -1041,18 +1088,9 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
     updateReuseThreshold(world);
   }
 
-  applyComponentLayout(
-    world,
-    serializedWorld.componentMap.map(([type, value]) => ({
-      type,
-      generationId: value.generationId,
-      bitflag: value.bitflag,
-    })),
-    serializedWorld.bitflag,
-    true,
-  );
+  applyComponentLayout(world, layout, serializedWorld.bitflag, true);
 
-  world.entityMasks = [new Uint32Array(serializedWorld.size)];
+  resetMasks(world, serializedWorld.size);
   ensureMaskGenerations(world, serializedWorld.size);
 
   const savedQueries = detachComponentQueries(world);

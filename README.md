@@ -62,6 +62,38 @@ class RenderSystem extends DrawSystemImpl {
 
 Queries read by a draw system never change the world, so peers can draw at different rates.
 
+### Running a world in a worker
+With the `worker` option the other systems run in a Web Worker, while draw systems stay on the page. Both sides
+read the same memory, so numbers are never copied. Strings, objects and arrays without a fixed length are written
+to that memory when they change, and the page reads them when a draw system asks for them.
+
+```ts
+// page
+const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+const world = createWorld(1_000_000, { worker });
+
+stepWorld(world); // runs the step in the worker and returns at once
+stepWorldDraw(world); // runs the draw systems here
+```
+
+```ts
+// worker.ts, which imports the same components and systems
+const world = await workerWorld();
+addComponent(world, Position, addEntity(world));
+```
+
+*   The page can only read the world. Add, change, load and serialize entities in the worker. Your own messages
+    to the worker arrive in order with the steps, so send a tick's commands before its `stepWorld`.
+*   The page needs `SharedArrayBuffer`, which browsers only have on pages served with
+    `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+*   Change strings, objects and arrays through `world(Component, eid)`. As with deltas, writes to `.store` and edits
+    to an object kept from an earlier step are not noticed.
+*   A frame drawn during a step can show some entities one step ahead of others. The simulation is not affected.
+
+`npm run example:stress` starts a map with millions of units on http://localhost:5847, and
+http://localhost:5847/two.html has two players on it, connected over WebRTC. They only exchange commands, and the
+whole world once when a player joins.
+
 ## Managing Worlds
 
 Worlds manage the state of your entities and components.

@@ -4,6 +4,7 @@ import { SparseSet } from "./SparseSet";
 import type { Schema } from "./Schema";
 import { getEntityCursor } from "./World";
 import { $drawing } from "./Internal";
+import { workerLink } from "./WorldWorker";
 
 /****************************************************
  *
@@ -32,9 +33,11 @@ export const peekQuery = (world: World, q: Query): number[] => {
   for (let i = pending.length - 1; i >= 0; i--) {
     const eid = pending[i];
     if (!q.has(eid)) continue;
+    const index = moved.get(eid) ?? q.sparse[eid];
+    // Only on a page, whose worker may have moved it since the list was read.
+    if (entities[index] !== eid) continue;
     const last = entities.pop()!;
     if (last === eid) continue;
-    const index = moved.get(eid) ?? q.sparse[eid];
     entities[index] = last;
     moved.set(last, index);
   }
@@ -86,9 +89,10 @@ export const defineQuery = (components: (typeof Schema)[]) => {
   };
 
   const createQuery = (world: World) => {
-    const query = Object.assign(SparseSet(), {
+    const link = workerLink(world);
+    const query = Object.assign(link?.createSet($query) ?? SparseSet(), {
       ...resolveMasks(world),
-      toRemove: SparseSet(),
+      toRemove: link?.createSet($query) ?? SparseSet(),
       queryKey: $query,
     });
     (query as any)[$queryOrder] = world.queries.size;

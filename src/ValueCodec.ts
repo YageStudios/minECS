@@ -33,7 +33,7 @@ const SHAPED = 16;
 
 /** Objects with more keys, and new key lists past the last one, are sent with their keys. */
 const MAX_SHAPE_KEYS = 32;
-const MAX_SHAPES = 256;
+export const MAX_SHAPES = 256;
 /** Objects read or written one key at a time before a function is compiled for their keys. */
 const COMPILE_AFTER = 64;
 /** Up to this many objects, looking through all of them is faster than hashing. */
@@ -204,7 +204,7 @@ const shapeOf = (table: ShapeTable, keys: string[]): Shape | null => {
 };
 
 /** Writes the keys of the shapes in use. */
-export const writeShapes = (where: number, { used }: ObjectTable): number => {
+export const writeShapes = (where: number, { used }: Pick<ObjectTable, "used">): number => {
   where = writeVarint(where, used.length);
   for (let i = 0; i < used.length; i++) {
     const { keys, number } = used[i];
@@ -439,6 +439,50 @@ const readShaped = (reader: Reader, shape: KeyCodec) => {
   const out: any = keep(reader, {});
   for (let i = 0; i < keys.length; i++) setKey(out, keys[i], readValue(reader));
   return out;
+};
+
+/** Whether `writeValue` writes what toJSON returns. */
+export const isSentAsJSON = (value: any): boolean =>
+  typeof value.toJSON === "function" &&
+  !(Array.isArray(value) || value instanceof Map || value instanceof Set || value instanceof Date) &&
+  !(ArrayBuffer.isView(value) && typedId(value) >= 0);
+
+/** An empty object of the kind that comes next, which `fillObject` can turn into it. */
+export const emptyLike = (reader: Reader): object => {
+  switch (reader.u8()) {
+    case ARRAY:
+      return [];
+    case MAP:
+      return new Map();
+    case SET:
+      return new Set();
+    case DATE:
+      return new Date(0);
+    case TYPED:
+      return new TYPED_CONSTRUCTORS[reader.u8()](reader.varint());
+    default:
+      return {};
+  }
+};
+
+/** Gives `target` the content of an object of the same kind. */
+export const fillObject = (target: any, value: any) => {
+  if (Array.isArray(target)) {
+    target.length = 0;
+    target.length = value.length;
+    for (let i = 0; i < value.length; i++) if (i in value) target[i] = value[i];
+  } else if (target instanceof Map) {
+    target.clear();
+    for (const [key, item] of value) target.set(key, item);
+  } else if (target instanceof Set) {
+    target.clear();
+    for (const item of value) target.add(item);
+  } else if (target instanceof Date) target.setTime(value.getTime());
+  else if (ArrayBuffer.isView(target)) (target as Uint8Array).set(value);
+  else {
+    for (const key of Object.keys(target)) delete target[key];
+    for (const key of Object.keys(value)) setKey(target, key, value[key]);
+  }
 };
 
 /** The objects in a value, in the order `writeValue` numbers them. */

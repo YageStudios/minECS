@@ -1,6 +1,7 @@
 import type { Store } from "./Storage";
 import { $storeFlattened, FauxStore, createStore } from "./Storage";
 import type { Schema } from "./Schema";
+import type { Alloc } from "./WorldWorker";
 import { compareNames } from "./Internal";
 
 /****************************************************
@@ -35,9 +36,9 @@ export const defineComponent = (componentSchema: typeof Schema) => {
   }
   componentKeyMap.set(componentSchema.type, componentSchema);
 
-  componentSchema.createStore = (size: number) => {
+  componentSchema.createStore = (size: number, alloc?: Alloc) => {
     const schema = componentSchema.primativesSchema;
-    const store = createStore(schema, size);
+    const store = createStore(schema, size, alloc);
     if (componentSchema.schema) {
       Object.keys(componentSchema.schema.properties).forEach((key) => {
         if (!schema?.[key] && key !== "type") {

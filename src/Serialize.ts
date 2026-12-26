@@ -50,6 +50,7 @@ import {
   type Shape,
   type ShapeTable,
 } from "./ValueCodec";
+import { assertNotPage } from "./WorldWorker";
 
 export { INDEX_IO, TYPED_IO, readLatin1, typedIOFor, writeLatin1, type TypedIO } from "./BinaryIO";
 
@@ -1409,6 +1410,7 @@ const serializeWorldToBuffer = (world: World) => {
  * (send it, hash it, copy it) or use `serializeWorld(SerialMode.BINARY, world)` instead.
  */
 export const serializeWorldView = (world: World, maxBytes = 20000000): Uint8Array => {
+  assertNotPage(world);
   return scratchBytesView(serializeWorldToScratch(world, maxBytes));
 };
 
@@ -1422,6 +1424,7 @@ export function serializeWorld(serializationType: SerialMode.BINARY, world: Worl
 export function serializeWorld(serializationType: SerialMode.JSON, world: World): SerializedWorld;
 export function serializeWorld(serializationType: SerialMode.BASE64, world: World): string;
 export function serializeWorld(serializationType: SerialMode, world: World): SerializedWorld | ArrayBuffer | string {
+  assertNotPage(world);
   if (serializationType === SerialMode.JSON) {
     resendDeltaConsumers(world);
     const memo = createCloneMemo();
@@ -1482,6 +1485,7 @@ export function serializeWorld(serializationType: SerialMode, world: World): Ser
  * all be applied in order. A world can have several serializers.
  */
 export const createDeltaSerializer = (world: World) => {
+  assertNotPage(world);
   let shadows: DeltaShadows | null = null;
   let consumer: DeltaConsumer | null = null;
   // Set when serializing threw: the shadows may be ahead, so the next delta does not compare with them.

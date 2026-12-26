@@ -28,6 +28,9 @@ export const compareNames = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 
 /** Lists and layout a replica got from its last delta, which the next one can patch. */
 export const $received = Symbol("received");
 
+/** Set for worlds that share their memory between a page and its worker. */
+export const $worker = Symbol("worker");
+
 export const WORLD_INTERNAL_SLOTS: symbol[] = [
   $bitTable,
   $stepSystems,
@@ -40,4 +43,5 @@ export const WORLD_INTERNAL_SLOTS: symbol[] = [
   $staleEntities,
   $drawing,
   $received,
+  $worker,
 ];
