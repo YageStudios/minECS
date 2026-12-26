@@ -60,6 +60,8 @@ class RenderSystem extends DrawSystemImpl {
 }
 ```
 
+Queries read by a draw system never change the world, so peers can draw at different rates.
+
 ## Managing Worlds
 
 Worlds manage the state of your entities and components.
@@ -101,7 +103,13 @@ const entities = movementQuery(world);
 
 // Check if a specific entity matches
 const isMatch = movementQuery.has(world, entity);
+
+// Read from UI, network or debug code without affecting the simulation
+const visible = movementQuery.peek(world);
 ```
+
+Calling `movementQuery(world)` can change the order in which entities are later iterated. In a lockstep
+game, only call it from code that every peer runs on the same frame, and use `peek` everywhere else.
 
 ## Serialization
 
@@ -114,6 +122,9 @@ const base64 = serializeWorld(SerialMode.BASE64, world);
 
 const newWorld = deserializeWorld(buffer);
 ```
+
+A peer that joins from a binary or base64 snapshot continues exactly like the host. JSON text cannot hold
+`NaN`, `Infinity`, `-0`, `Map` or `Set`.
 
 ### Delta Serialization
 Delta serialization tracks changes to component properties, allowing you to transmit only what has changed since the last sync.
@@ -134,6 +145,11 @@ applyDelta(patchBuffer, remoteWorld);
 // Valid only until the next serialize call, so send or copy it right away.
 socket.send(delta.serializeView());
 ```
+
+A world can have several delta serializers, and a world that receives deltas can have its own to relay them.
+
+Changes are tracked through component accessors. Deltas miss writes made directly to `component.store`, or
+through an array or object that was read from an accessor before the previous delta.
 
 `serializeWorldView(world)` is the matching zero-copy variant of `serializeWorld(SerialMode.BINARY, world)`.
 `deserializeWorld` and `applyDelta` accept either an `ArrayBuffer` or a `Uint8Array`.

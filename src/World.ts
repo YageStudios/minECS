@@ -5,20 +5,33 @@ import type { Constructor, Query, ReadOnlyWorld, World, WorldComponent } from ".
 import { SparseSet } from "./SparseSet";
 import type { Schema } from "./Schema";
 import { componentList, freezeComponentOrder } from "./Component";
-import { $queryOrder, queryRemoveEntity, queryCheckEntity, queryAddEntity, defineQuery } from "./Query";
-import type { DrawSystemImpl, SystemImpl } from "./System";
+import { $queryOrder, queryRemoveEntity, queryCheckEntity, queryAddEntity, defineQuery, drawQueryOf } from "./Query";
+import type { SystemImpl } from "./System";
 import {
+  DrawSystemImpl,
   $boundQuery,
   $boundWorld,
   $originalRunAll,
   drawSystemRunList,
+  peekSystemEntities,
   systemEntities,
   systemManualList,
   systemRunList,
+  withDrawing,
 } from "./System";
 import type { DeltaDirtyState, DeltaHolder, DirtyBucket } from "./DeltaTracking";
-import { getDeltaHolder, getDirtyBucket, markBucket } from "./DeltaTracking";
-import { $bitTable, $capacity, $drawSystems, $reuseThreshold, $stepSystems, WORLD_INTERNAL_SLOTS } from "./Internal";
+import { getDeltaHolder, getDirtyBucket, markBucket, markMaskDirty } from "./DeltaTracking";
+import {
+  $bitTable,
+  $capacity,
+  $drawing,
+  $drawSystems,
+  $reuseThreshold,
+  $staleEntities,
+  $stepSystems,
+  WORLD_INTERNAL_SLOTS,
+  compareNames,
+} from "./Internal";
 
 const removedReuseThreshold = 0.01;
 
@@ -120,6 +133,19 @@ let removeDepth = 0;
 // tell whether its cleanup hooks put this entity back into any query.
 let membershipEpoch = 0;
 
+/** Entities still in a query they no longer match. */
+const findStaleEntities = (world: World) => {
+  const stale = new Set<number>();
+  world.queries.forEach((q: Query) => {
+    const { dense, toRemove } = q;
+    for (let i = 0; i < dense.length; i++) {
+      const eid = dense[i];
+      if (eid != null && !queryCheckEntity(world, q, eid) && !toRemove.has(eid)) stale.add(eid);
+    }
+  });
+  return stale;
+};
+
 export const removeEntity = (world: World, eid: number) => {
   // Check if entity is already removed
   if (!world.entitySparseSet.has(eid)) return;
@@ -154,6 +180,17 @@ export const removeEntity = (world: World, eid: number) => {
         }
       }
 
+      // Queries of disabled components were not visited above.
+      const stale: Set<number> = ((world as any)[$staleEntities] ??= findStaleEntities(world));
+      if (stale.has(eid)) {
+        world.queries.forEach((q: Query) => {
+          if (queryRemoveEntity(world, q, eid)) {
+            const systems = systemQueryMap.get(q.queryKey);
+            if (systems !== undefined && hasCleanupSystem(systems)) cleanupQueries.push(q);
+          }
+        });
+      }
+
       const count = cleanupQueries.length;
       if (!count) break;
       const epoch = membershipEpoch;
@@ -184,6 +221,8 @@ export const removeEntity = (world: World, eid: number) => {
 
   // Clear entity bitmasks
   for (let i = 0; i < masks.length; i++) masks[i][eid] = 0;
+  markMaskDirty(world, eid);
+  (world as any)[$staleEntities]?.delete(eid);
 };
 
 export const entityExists = (world: World, eid: number) => world["entitySparseSet"].has(eid);
@@ -408,6 +447,10 @@ export function addComponent<T>(
     validateComponent(schema, eid, input);
   }
 
+  // Marked before writing, since a write that throws may already have changed values.
+  const deltaState = getDeltaHolder(world).state;
+  if (deltaState) markComponentDirty(deltaState, world, store, eid);
+
   // Zero out each property value
   if (reset !== false) {
     resetColumnsFor(getResetColumns(c), eid);
@@ -435,11 +478,7 @@ export function addComponent<T>(
 
   // Add bitflag to entity bitmask (after the writes: a write that throws leaves no half-added component)
   entityMasks[eid] |= bitflag;
-
-  const deltaState = getDeltaHolder(world).state;
-
-  // Mark all component properties dirty so delta serializers include newly added components.
-  if (deltaState) markComponentDirty(deltaState, world, store, eid);
+  if (deltaState) markBucket(deltaState.entities, eid);
 
   const systemQueryMap = world.systemQueryMap;
   let cleanupGroups: SystemImpl[][] | null = null;
@@ -500,6 +539,9 @@ export const disableComponent = (world: World, component: typeof Schema, eid: nu
 
   // Remove flag from entity bitmask
   masks[eid] &= ~bitflag;
+  markMaskDirty(world, eid);
+  // It stays in the component's queries until it is removed.
+  (world as any)[$staleEntities]?.add(eid);
 };
 
 export const removeComponent = (world: World, component: typeof Schema, eid: number) => {
@@ -516,7 +558,10 @@ export const removeComponent = (world: World, component: typeof Schema, eid: num
   const deltaState = getDeltaHolder(world).state;
 
   // Track membership removals for delta serializers.
-  if (deltaState) markComponentDirty(deltaState, world, store, eid);
+  if (deltaState) {
+    markComponentDirty(deltaState, world, store, eid);
+    markBucket(deltaState.entities, eid);
+  }
 
   // Remove flag from entity bitmask
   entityMasks[eid] &= ~bitflag;
@@ -1059,7 +1104,7 @@ export const sortComponentQueries = (world: World, component: typeof Schema) => 
   const sortedQueries = queries.sort((a, b) => {
     const aCount = counts.get(a)!;
     const bCount = counts.get(b)!;
-    return aCount - bCount ? aCount - bCount : a.queryKey.localeCompare(b.queryKey);
+    return aCount - bCount ? aCount - bCount : compareNames(a.queryKey, b.queryKey);
   });
   worldComponent.queries = sortedQueries;
 };
@@ -1072,7 +1117,8 @@ const registerSystem = (world: World, SystemConstructor: typeof SystemImpl, comp
   const query = defineQuery(components);
   query(world);
 
-  const system = new SystemConstructor(query);
+  const isDraw = SystemConstructor.prototype instanceof DrawSystemImpl;
+  const system = new SystemConstructor(isDraw ? drawQueryOf(query) : query);
   system[$boundWorld] = world;
   system[$boundQuery] = world.queryMap.get($query) ?? null;
 
@@ -1165,6 +1211,7 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
   const world = Object.defineProperties(worldFn, descriptors) as unknown as World;
   updateReuseThreshold(world);
   (world as any)[$capacity] = worldSize;
+  (world as any)[$staleEntities] = new Set<number>();
 
   let components: readonly (typeof Schema)[] = componentList;
   if (options?.components) {
@@ -1403,6 +1450,8 @@ const getDrawSystems = (world: World): StepEntry[] => {
 };
 
 const runStepSystems = (world: World) => {
+  // A step started by a draw system is still simulation.
+  if ((world as any)[$drawing]) return withDrawing(world, false, () => runStepSystems(world));
   world.frame++;
   const frame = world.frame;
   const entries = getStepSystems(world);
@@ -1424,15 +1473,17 @@ export const stepWorld = (world: World) => {
 export const stepWorldDraw = (world: ReadOnlyWorld) => {
   const entries = getDrawSystems(world);
   const frame = world.frame;
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!shouldEntryRun(entry, frame)) continue;
+  withDrawing(world, true, () => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!shouldEntryRun(entry, frame)) continue;
 
-    const system = entry.system;
-    if (entry.SystemClass.runEmpty || systemEntities(system, world).length) {
-      system.runAll(world);
+      const system = entry.system;
+      if (entry.SystemClass.runEmpty || systemEntities(system, world).length) {
+        system.runAll(world);
+      }
     }
-  }
+  });
 };
 
 // Marks a SystemTiming as already listed in the current world.timing.systems.
@@ -1464,7 +1515,8 @@ export const stepWorldTiming = (world: World) => {
       system.runAll = function (w: World) {
         const t = this.timing;
         if (t && w.timing) {
-          const ents = systemEntities(this, w);
+          // Timing must not commit pending removals.
+          const ents = peekSystemEntities(this, w);
           const start = performance.now();
           originalRunAll(w);
           const elapsed = performance.now() - start;

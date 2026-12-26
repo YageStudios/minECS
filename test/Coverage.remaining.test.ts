@@ -8,7 +8,7 @@ import {
   getState,
   markDeltaDirty,
 } from "../src/DeltaTracking";
-import { createDeltaSerializer, serializeWorld, NULL_FLAG } from "../src/Serialize";
+import { createDeltaSerializer, serializeWorld } from "../src/Serialize";
 import { applyDelta, deserializeWorld } from "../src/Deserialize";
 import { SerialMode } from "../src/Types";
 import {
@@ -242,28 +242,25 @@ describe("Serialize and deserialize error branches", () => {
     expect(clone(GapNestedObj, eid).nested).toEqual({ inner: { value: 7 }, list: [1, 2, 3] });
   });
 
-  test("serialize throws for unsupported runtime object type", () => {
+  test("a value the schema does not describe survives a binary round trip", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, GapNullOnly, eid, { value: null });
 
     world(GapNullOnly).store.value[eid] = "not-null";
-    expect(() => serializeWorld(SerialMode.BINARY, world)).toThrow("Unsupported object type: null");
+    const clone = deserializeWorld(serializeWorld(SerialMode.BINARY, world), createWorld());
+    expect(clone(GapNullOnly).store.value[eid]).toBe("not-null");
   });
 
-  test("deserialize throws for unsupported object type marker path", () => {
+  test("deserialize throws for an unknown value marker", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, GapNullOnly, eid, { value: null });
 
-    const buffer = serializeWorld(SerialMode.BINARY, world);
-    const bytes = new Uint8Array(buffer.slice(0));
-    const nullFlagIndex = bytes.indexOf(NULL_FLAG);
-    expect(nullFlagIndex).toBeGreaterThan(-1);
-    bytes[nullFlagIndex] = 0;
-
-    const clone = createWorld();
-    expect(() => deserializeWorld(bytes.buffer, clone)).toThrow("Unsupported object type: null");
+    // The null marker is the payload's last byte.
+    const bytes = new Uint8Array(serializeWorld(SerialMode.BINARY, world));
+    bytes[bytes.length - 1] = 255;
+    expect(() => deserializeWorld(bytes.buffer, createWorld())).toThrow("255");
   });
 
   test("applyDelta rejects non-delta buffers", () => {
@@ -276,7 +273,7 @@ describe("Serialize and deserialize error branches", () => {
     expect(() => applyDelta(fullBuffer, clone)).toThrow("applyDelta expects delta mode (1)");
   });
 
-  test("JSON serializer excludes reserved key id", () => {
+  test("JSON serializer keeps a field named id", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, GapIdField, eid, { id: 99, kept: 7 });
@@ -284,7 +281,7 @@ describe("Serialize and deserialize error branches", () => {
     const json = serializeWorld(SerialMode.JSON, world);
     const componentData = json.entities[0].components.GapIdField as unknown as Record<string, unknown>;
     expect(componentData.kept).toBe(7);
-    expect(componentData.id).toBeUndefined();
+    expect(componentData.id).toBe(99);
   });
 });
 
@@ -303,8 +300,7 @@ describe("Delta serializer uncovered entity-diff branches", () => {
     const patch = delta.serialize();
     applyDelta(patch, clone);
 
-    // Current delta application path does not clear component membership flags.
-    expect(hasComponent(clone, GapDeltaScalar, eid)).toBe(true);
+    expect(hasComponent(clone, GapDeltaScalar, eid)).toBe(false);
   });
 
   test("tag dirty without membership change rewinds serialization write", () => {

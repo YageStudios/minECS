@@ -3,6 +3,7 @@ import type { Query, QueryInstance, World } from "./Types";
 import { SparseSet } from "./SparseSet";
 import type { Schema } from "./Schema";
 import { getEntityCursor } from "./World";
+import { $drawing } from "./Internal";
 
 /****************************************************
  *
@@ -15,6 +16,31 @@ export const queryMap = new Map<string, QueryInstance>();
 // Creation order of a query within its world; used to keep cleanup ordering stable in removeEntity.
 export const $queryOrder = Symbol("queryOrder");
 
+const $drawQuery = Symbol("drawQuery");
+
+/** The read-only version of a query, for draw systems. */
+export const drawQueryOf = (query: QueryInstance): QueryInstance => (query as any)[$drawQuery];
+
+type QueryMasks = Pick<Query, "generations" | "masks">;
+
+/** Copy of a query's entities with pending removals applied, in the order queryCommitRemovals leaves them. */
+export const peekQuery = (world: World, q: Query): number[] => {
+  const entities = q.dense.slice();
+  if (!world["dirtyQueries"].has(q)) return entities;
+  const pending = q.toRemove.dense;
+  const moved = new Map<number, number>();
+  for (let i = pending.length - 1; i >= 0; i--) {
+    const eid = pending[i];
+    if (!q.has(eid)) continue;
+    const last = entities.pop()!;
+    if (last === eid) continue;
+    const index = moved.get(eid) ?? q.sparse[eid];
+    entities[index] = last;
+    moved.set(last, index);
+  }
+  return entities;
+};
+
 export const defineQuery = (components: (typeof Schema)[]) => {
   const $query = components
     .map((c) => c.type)
@@ -22,8 +48,7 @@ export const defineQuery = (components: (typeof Schema)[]) => {
     .join("|");
   if (queryMap.has($query)) return queryMap.get($query)!;
 
-  const createQuery = (world: World) => {
-    const querySet = SparseSet();
+  const resolveMasks = (world: World): QueryMasks => {
     const mapComponents = (c: typeof Schema) => {
       const component = world["componentMap"].get(c);
       if (component === undefined) {
@@ -57,10 +82,12 @@ export const defineQuery = (components: (typeof Schema)[]) => {
       return a;
     };
     const masks = components.map(mapComponents).reduce(reduceBitflags, {});
+    return { generations, masks };
+  };
 
-    const query = Object.assign(querySet, {
-      generations,
-      masks,
+  const createQuery = (world: World) => {
+    const query = Object.assign(SparseSet(), {
+      ...resolveMasks(world),
       toRemove: SparseSet(),
       queryKey: $query,
     });
@@ -68,8 +95,8 @@ export const defineQuery = (components: (typeof Schema)[]) => {
     world["queryMap"].set($query, query);
     world.queries.add(query);
 
-    components.map(mapComponents).forEach((c) => {
-      c.queries.push(query);
+    components.forEach((c) => {
+      world["componentMap"].get(c)!.queries.push(query);
     });
 
     for (let eid = 0; eid < getEntityCursor(world); eid++) {
@@ -81,7 +108,29 @@ export const defineQuery = (components: (typeof Schema)[]) => {
     return query;
   };
 
+  // Same result as `q(world)` without creating the query or committing removals.
+  const peek = (world: World): number[] => {
+    const existing = world["queryMap"].get($query);
+    if (existing) return peekQuery(world, existing);
+
+    const masks = resolveMasks(world);
+    const entities: number[] = [];
+    for (let eid = 0; eid < getEntityCursor(world); eid++) {
+      if (world["entitySparseSet"].has(eid) && queryCheckEntity(world, masks, eid)) entities.push(eid);
+    }
+    return entities;
+  };
+
+  const peekHas = (world: World, eid: number): boolean => {
+    const existing = world["queryMap"].get($query);
+    if (existing) return existing.has(eid) && !(world["dirtyQueries"].has(existing) && existing.toRemove.has(eid));
+    return world["entitySparseSet"].has(eid) && queryCheckEntity(world, resolveMasks(world), eid);
+  };
+
   const q = (world: World) => {
+    // Drawing must not change the simulation.
+    if ((world as any)[$drawing]) return peek(world);
+
     let q = world["queryMap"].get($query);
     if (!q) {
       q = createQuery(world);
@@ -94,8 +143,11 @@ export const defineQuery = (components: (typeof Schema)[]) => {
   };
 
   const queryFunc = Object.assign(q, {
-    has: (world: World, eid: number) => world["queryMap"].get($query)?.has(eid) ?? false,
+    has: (world: World, eid: number) =>
+      (world as any)[$drawing] ? peekHas(world, eid) : (world["queryMap"].get($query)?.has(eid) ?? false),
+    peek,
   });
+  (queryFunc as any)[$drawQuery] = Object.assign((world: World) => peek(world), { has: peekHas, peek });
 
   queryMap.set($query, queryFunc);
 
@@ -127,7 +179,7 @@ export const queryAddEntity = (q: Query, eid: number) => {
   return q.add(eid);
 };
 
-export const queryCheckEntity = (world: World, q: Query, eid: number) => {
+export const queryCheckEntity = (world: World, q: QueryMasks, eid: number) => {
   const { masks, generations } = q;
   for (let i = 0; i < generations.length; i++) {
     const generationId = generations[i];

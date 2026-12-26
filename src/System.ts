@@ -1,6 +1,7 @@
 import type { Schema } from "./Schema";
 import type { Query, QueryInstance, ReadOnlyWorld, SystemTiming, World } from "./Types";
-import { commitRemovals } from "./Query";
+import { commitRemovals, peekQuery } from "./Query";
+import { $drawing, compareNames } from "./Internal";
 
 // Symbol used to store original runAll when timing is enabled
 export const $originalRunAll = Symbol("originalRunAll");
@@ -13,12 +14,33 @@ export const $boundQuery: unique symbol = Symbol("boundQuery");
 
 /** Entities matched by a system's query, with pending removals committed (same as `system.query(world)`). */
 export const systemEntities = (system: SystemImpl<any>, world: World): number[] => {
+  if ((world as any)[$drawing]) return peekSystemEntities(system, world);
   const q = system[$boundQuery];
   if (q !== null && system[$boundWorld] === world) {
     if (world.dirtyQueries.size) commitRemovals(world);
     return q.dense;
   }
   return system.query(world);
+};
+
+/** The system's entities without committing removals. May be the query's own list. */
+export const peekSystemEntities = (system: SystemImpl<any>, world: World): number[] => {
+  const q = system[$boundQuery];
+  if (q !== null && system[$boundWorld] === world) {
+    return world.dirtyQueries.has(q) ? peekQuery(world, q) : q.dense;
+  }
+  return system.query.peek(world);
+};
+
+/** Runs `fn` with read-only queries on or off. */
+export const withDrawing = (world: World, drawing: boolean, fn: () => void) => {
+  const previous = (world as any)[$drawing];
+  (world as any)[$drawing] = drawing;
+  try {
+    fn();
+  } finally {
+    (world as any)[$drawing] = previous;
+  }
 };
 
 export function System(categoryOrSchema: number | typeof Schema, ...schemas: (typeof Schema)[]) {
@@ -66,7 +88,11 @@ export class SystemImpl<T extends World = World> {
   }
 }
 
-export class DrawSystemImpl<T extends ReadOnlyWorld = ReadOnlyWorld> extends SystemImpl<T> {}
+export class DrawSystemImpl<T extends ReadOnlyWorld = ReadOnlyWorld> extends SystemImpl<T> {
+  runAll(world: T): void {
+    withDrawing(world, true, () => super.runAll(world));
+  }
+}
 
 const isDrawSystem = (system: typeof SystemImpl | typeof DrawSystemImpl): system is typeof DrawSystemImpl => {
   return system.prototype instanceof DrawSystemImpl;
@@ -106,7 +132,7 @@ export const defineSystem = (components: (typeof Schema)[], system: typeof Syste
   ).sort((a, b) => {
     if (a[1] < b[1]) return -1;
     if (a[1] > b[1]) return 1;
-    return a[0].localeCompare(b[0]);
+    return compareNames(a[0], b[0]);
   });
   systemManualList.length = 0;
   drawSystemRunList.length = 0;

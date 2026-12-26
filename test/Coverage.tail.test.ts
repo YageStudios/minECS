@@ -181,36 +181,13 @@ describe("DeltaTracking remaining coverage", () => {
 });
 
 describe("Deserialize line 93 path", () => {
-  test("deserializing nested object with missing complex payload throws", () => {
+  test("deserializing a payload cut off inside a nested object throws", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, TailOuter, eid, { inner: { nested: { x: 1 } } });
 
     const buffer = serializeWorld(SerialMode.BINARY, world);
-    const bytes = new Uint8Array(buffer.slice(0));
-
-    // Locate trailing complex JSON payload and erase keys while preserving byte length.
-    let jsonStart = -1;
-    for (let i = 0; i < bytes.length; i++) {
-      if (bytes[i] !== 123) continue; // '{'
-      try {
-        const candidate = String.fromCharCode(...bytes.slice(i));
-        JSON.parse(candidate);
-        jsonStart = i;
-        break;
-      } catch {
-        // keep scanning
-      }
-    }
-    expect(jsonStart).toBeGreaterThan(-1);
-    const jsonLen = bytes.length - jsonStart;
-    const stripped = "{}".padEnd(jsonLen, " ");
-    for (let i = 0; i < jsonLen; i++) {
-      bytes[jsonStart + i] = stripped.charCodeAt(i);
-    }
-
-    const clone = createWorld();
-    expect(() => deserializeWorld(bytes.buffer, clone)).toThrow();
+    expect(() => deserializeWorld(buffer.slice(0, buffer.byteLength - 4), createWorld())).toThrow();
   });
 });
 
@@ -300,40 +277,22 @@ describe("Deserialize remaining sparse/null union paths", () => {
 });
 
 describe("Serialize remaining scalar/faux delta branches", () => {
-  const extractTrailingJson = (buffer: ArrayBuffer) => {
-    const bytes = new Uint8Array(buffer);
-    for (let i = bytes.length - 1; i >= 0; i--) {
-      if (bytes[i] !== 123) continue;
-      try {
-        return JSON.parse(String.fromCharCode(...bytes.slice(i)));
-      } catch {
-        // continue scanning
-      }
-    }
-    return null;
-  };
-
-  test("object without schema properties writes into complexEntityData object bucket", () => {
+  test("object without schema properties round-trips", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, TailObj, eid, { data: { p: 1 } });
 
-    const buffer = serializeWorld(SerialMode.BINARY, world);
-    expect(buffer.byteLength).toBeGreaterThan(0);
-    const complex = extractTrailingJson(buffer);
-    // v4: complex values are JSON-encoded once, inside the trailing block
-    expect(complex?.[String(eid)]?.TailObj?.data).toEqual({ p: 1 });
+    const clone = deserializeWorld(serializeWorld(SerialMode.BINARY, world), createWorld());
+    expect(clone(TailObj, eid).data).toEqual({ p: 1 });
   });
 
-  test("complex array with elements initializes complexEntityData and copies entries", () => {
+  test("array of objects round-trips", () => {
     const world = createWorld();
     const eid = addEntity(world);
     addComponent(world, TailArrayObj, eid, { items: [{ nested: { v: 1 } }] });
 
-    const buffer = serializeWorld(SerialMode.BINARY, world);
-    expect(buffer.byteLength).toBeGreaterThan(0);
-    const complex = extractTrailingJson(buffer);
-    expect(complex?.[String(eid)]?.TailArrayObj?.items).toEqual([{ nested: { v: 1 } }]);
+    const clone = deserializeWorld(serializeWorld(SerialMode.BINARY, world), createWorld());
+    expect(clone(TailArrayObj, eid).items).toEqual([{ nested: { v: 1 } }]);
   });
 
   test("nullable union with non-null value hits array-type normalization path", () => {

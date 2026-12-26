@@ -122,6 +122,13 @@ export enum SerialMode {
   BASE64,
 }
 
+export type SerializedEntity = {
+  entityId: number;
+  components: {
+    [key: string]: Schema;
+  };
+};
+
 export type SerializedWorld = {
   frame: number;
   entitySparseSet: {
@@ -140,14 +147,12 @@ export type SerializedWorld = {
   size: number;
   bitflag: number;
   queryMap: Record<string, SerializedQuery>;
+  queryOrder?: string[];
   dirtyQueries: string[];
 
-  entities: {
-    entityId: number;
-    components: {
-      [key: string]: Schema;
-    };
-  }[];
+  entities: SerializedEntity[];
+  residual?: SerializedEntity[];
+  unset?: [eid: number, type: string, key: string][];
 };
 
 type SchemaStore<T extends Schema> = {
@@ -219,6 +224,7 @@ export type Query = ReturnType<typeof SparseSet> & {
 
 export type QueryInstance<T extends World = World> = ((world: T) => number[]) & {
   has: (world: T, eid: number) => boolean;
+  peek: (world: T) => number[];
 };
 
 export const TYPES_ENUM = {

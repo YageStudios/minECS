@@ -1,6 +1,7 @@
 import type { Store } from "./Storage";
 import { $storeFlattened, FauxStore, createStore } from "./Storage";
 import type { Schema } from "./Schema";
+import { compareNames } from "./Internal";
 
 /****************************************************
  *
@@ -16,7 +17,7 @@ export const componentList: Readonly<(typeof Schema)[]> = [];
 
 export const freezeComponentOrder = () => {
   if (componentList.length) return;
-  const keys = Array.from(componentKeyMap.keys()).sort((a, b) => a.localeCompare(b));
+  const keys = Array.from(componentKeyMap.keys()).sort(compareNames);
   keys.forEach((key, index) => {
     componentIndex.set(key, index);
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion

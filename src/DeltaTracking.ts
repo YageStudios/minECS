@@ -1,6 +1,7 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion */
 import type { Store } from "./Storage";
 import type { World } from "./Types";
-import { $deltaDirtyState, $deltaHolder } from "./Internal";
+import { $capacity, $deltaDirtyState, $deltaHolder } from "./Internal";
 
 export { $deltaDirtyState };
 
@@ -10,8 +11,21 @@ export type DirtyBucket = {
   epoch: number;
 };
 
+/** Pending changes of one delta serializer. `null` means every id. */
+export type DeltaConsumer = {
+  dirty: Map<Store, number[] | null>;
+  entities: number[] | null;
+  /** Set when a snapshot is loaded: every id of every column is compared. */
+  resync: boolean;
+};
+
 export type DeltaDirtyState = {
+  /** Per column (or tag store), entities whose value may have changed. */
   dirtyProps: Map<Store, DirtyBucket>;
+  /** Entities whose component masks may have changed. */
+  entities: DirtyBucket;
+  /** Weak, so dropped serializers can be collected. */
+  consumers: { deref(): DeltaConsumer | undefined }[];
 };
 
 /**
@@ -34,26 +48,41 @@ export const getState = (world: World): DeltaDirtyState | undefined => {
   return getDeltaHolder(world).state;
 };
 
+// world.size can shrink and grow back when payloads are loaded, the stores do not.
+const capacityOf = (world: World): number => (world as any)[$capacity] ?? world.size;
+
+const createBucket = (world: World): DirtyBucket => ({
+  marks: new Uint32Array(capacityOf(world)),
+  ids: [],
+  epoch: 1,
+});
+
 export const activateDeltaDirtyTracking = (world: World) => {
   const holder = getDeltaHolder(world);
   if (!holder.state) {
-    holder.state = { dirtyProps: new Map<Store, DirtyBucket>() };
+    holder.state = { dirtyProps: new Map<Store, DirtyBucket>(), entities: createBucket(world), consumers: [] };
     // Mirrored on the world for anything that still reads the symbol directly.
     (world as TrackableWorld)[$deltaDirtyState] = holder.state;
   }
 };
 
+/** Empties a bucket and returns its ids. */
+const drainBucket = (bucket: DirtyBucket): number[] => {
+  const ids = bucket.ids;
+  bucket.ids = [];
+  bucket.epoch++;
+  if (bucket.epoch === 0) {
+    bucket.marks.fill(0);
+    bucket.epoch = 1;
+  }
+  return ids;
+};
+
 export const clearDeltaDirtyTracking = (world: World) => {
   const state = getState(world);
   if (state) {
-    state.dirtyProps.forEach((bucket) => {
-      bucket.ids.length = 0;
-      bucket.epoch++;
-      if (bucket.epoch === 0) {
-        bucket.marks.fill(0);
-        bucket.epoch = 1;
-      }
-    });
+    state.dirtyProps.forEach(drainBucket);
+    drainBucket(state.entities);
   }
 };
 
@@ -61,11 +90,7 @@ export const clearDeltaDirtyTracking = (world: World) => {
 export const getDirtyBucket = (state: DeltaDirtyState, world: World, propStore: Store): DirtyBucket => {
   let bucket = state.dirtyProps.get(propStore);
   if (!bucket) {
-    bucket = {
-      marks: new Uint32Array(world.size),
-      ids: [],
-      epoch: 1,
-    };
+    bucket = createBucket(world);
     state.dirtyProps.set(propStore, bucket);
   }
   return bucket;
@@ -84,23 +109,72 @@ export const markDeltaDirty = (world: World, propStore: Store, eid: number) => {
   markBucket(getDirtyBucket(state, world, propStore), eid);
 };
 
-export const consumeDeltaDirtyTracking = (world: World): Map<Store, number[]> => {
-  const state = getState(world);
-  if (!state || state.dirtyProps.size === 0) {
-    return new Map<Store, number[]>();
-  }
+export const markMaskDirty = (world: World, eid: number) => {
+  const state = getDeltaHolder(world).state;
+  if (state) markBucket(state.entities, eid);
+};
 
+const liveConsumers = (state: DeltaDirtyState): DeltaConsumer[] => {
+  const live: DeltaConsumer[] = [];
+  const refs = state.consumers;
+  for (let i = refs.length - 1; i >= 0; i--) {
+    const consumer = refs[i].deref();
+    if (consumer) live.push(consumer);
+    else refs.splice(i, 1);
+  }
+  return live;
+};
+
+// `ids` is shared between consumers, so it is never appended to. Falls back to every id (null) once the
+// list outgrows the world.
+const append = (pending: number[] | null | undefined, ids: number[], capacity: number) => {
+  if (pending === null) return null;
+  if (pending === undefined || !pending.length) return ids;
+  return pending.length + ids.length > capacity ? null : pending.concat(ids);
+};
+
+/** Moves the marked ids to every serializer of the world, and returns them. */
+export const consumeDeltaDirtyTracking = (world: World): Map<Store, number[]> => {
   const consumed = new Map<Store, number[]>();
+  const state = getState(world);
+  if (!state) return consumed;
+
+  const consumers = liveConsumers(state);
+  const capacity = capacityOf(world);
   state.dirtyProps.forEach((bucket, store) => {
     if (bucket.ids.length === 0) return;
-    const ids = bucket.ids;
+    const ids = drainBucket(bucket);
     consumed.set(store, ids);
-    bucket.ids = [];
-    bucket.epoch++;
-    if (bucket.epoch === 0) {
-      bucket.marks.fill(0);
-      bucket.epoch = 1;
-    }
+    for (const { dirty } of consumers) dirty.set(store, append(dirty.get(store), ids, capacity));
   });
+  if (state.entities.ids.length) {
+    const ids = drainBucket(state.entities);
+    for (const consumer of consumers) consumer.entities = append(consumer.entities, ids, capacity);
+  }
   return consumed;
+};
+
+export const clearConsumer = (consumer: DeltaConsumer) => {
+  consumer.dirty.clear();
+  consumer.entities = [];
+  consumer.resync = false;
+};
+
+/** Registers a delta serializer, activating tracking on first use. */
+export const addDeltaConsumer = (world: World): DeltaConsumer => {
+  activateDeltaDirtyTracking(world);
+  const consumer: DeltaConsumer = { dirty: new Map(), entities: [], resync: false };
+  getState(world)!.consumers.push(typeof WeakRef === "undefined" ? { deref: () => consumer } : new WeakRef(consumer));
+  return consumer;
+};
+
+export const removeDeltaConsumer = (world: World, consumer: DeltaConsumer) => {
+  const state = getState(world);
+  if (state) state.consumers = state.consumers.filter((ref) => ref.deref() !== consumer);
+};
+
+/** Makes every delta serializer compare the whole world next time. */
+export const resyncDeltaConsumers = (world: World) => {
+  const state = getState(world);
+  if (state) for (const consumer of liveConsumers(state)) consumer.resync = true;
 };

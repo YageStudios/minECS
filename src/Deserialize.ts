@@ -1,3 +1,4 @@
+import { $staleEntities } from "./Internal";
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 /* eslint-disable prefer-const */
 import { Base64 } from "js-base64";
@@ -9,13 +10,17 @@ import {
   SERIALIZER_MIN_VERSION,
   UNDEFINED_FLAG,
   configInfo,
+  fastClone,
   getSerialPlan,
   readLatin1,
   type ValueConfig,
 } from "./Serialize";
 import { SparseSet } from "./SparseSet";
-import { resetStore } from "./Storage";
-import type { Query, SerializedQuery, SerializedWorld, World, WorldComponent } from "./Types";
+import { $parentArray, resetStore } from "./Storage";
+import type { Query, SerializedEntity, SerializedQuery, SerializedWorld, World, WorldComponent } from "./Types";
+import { INDEX_IO, Reader } from "./BinaryIO";
+import { readValue } from "./ValueCodec";
+import { getDirtyBucket, getState, markBucket, resyncDeltaConsumers } from "./DeltaTracking";
 import { componentKeyMap } from "./Component";
 import {
   addComponent,
@@ -28,6 +33,7 @@ import {
   type CreateWorldOptions,
 } from "./World";
 import { $queryOrder, queryAddEntity, queryCheckEntity } from "./Query";
+import { $boundQuery, $boundWorld, type SystemImpl } from "./System";
 
 function reviver(key: string, value: any) {
   if (typeof value === "object" && value !== null) {
@@ -138,7 +144,8 @@ const deserializeFauxProp = (
   return where;
 };
 
-const deserializeEntityBuffer = (world: World, where: number, view: DataView, bytes: Uint8Array) => {
+/** Entity section of v4 and v5 payloads, where a value implies that the entity has the component. */
+const deserializeLegacyEntities = (world: World, where: number, view: DataView, bytes: Uint8Array) => {
   const columns = getSerialPlan(world);
   const entitySize = view.getUint32(where);
   where += 4;
@@ -219,6 +226,82 @@ const deserializeEntityBuffer = (world: World, where: number, view: DataView, by
           fauxConfig,
           complexEntityData[eid]?.[componentType]?.[fauxKey],
         );
+      }
+    }
+  }
+};
+
+/** Entity section of v6 payloads: masks and values are separate, so values can exist without the component. */
+const deserializeEntities = (world: World, reader: Reader, wide: boolean, isDelta: boolean) => {
+  const { view } = reader;
+  const capacity = getWorldCapacity(world);
+  const eidIO = wide ? INDEX_IO.Uint32 : INDEX_IO.Uint16;
+  const eidBytes = eidIO.bytes;
+  // Loaded changes are passed on to this world's own delta serializers.
+  const tracking = isDelta ? getState(world) : undefined;
+
+  const generations = reader.u16();
+  while (world.entityMasks.length < generations) world.entityMasks.push(new Uint32Array(world.size));
+  for (let g = 0; g < generations; g++) {
+    const masks = world.entityMasks[g];
+    const count = reader.u32();
+    let where = reader.where;
+    for (let i = 0; i < count; i++) {
+      const eid = eidIO.read(view, where);
+      masks[eid] = view.getUint32(where + eidBytes);
+      where += eidBytes + 4;
+      if (tracking) markBucket(tracking.entities, eid);
+    }
+    reader.where = where;
+  }
+
+  const columns = getSerialPlan(world);
+  const columnCount = reader.u16();
+  for (let c = 0; c < columnCount; c++) {
+    const { prop, kind, elementIO, indexIO, indexBytes } = columns[reader.u16()];
+    const count = reader.u32();
+    const bucket = tracking ? getDirtyBucket(tracking, world, prop) : null;
+    if (kind === 3) {
+      for (let i = 0; i < count; i++) {
+        const eid = eidIO.read(view, reader.where);
+        reader.where += eidBytes;
+        const value = readValue(reader);
+        if (eid >= capacity) continue;
+        prop[eid] = value;
+        if (bucket) markBucket(bucket, eid);
+      }
+    } else if (kind === 2) {
+      const elemIO = elementIO!;
+      let where = reader.where;
+      for (let i = 0; i < count; i++) {
+        const eid = eidIO.read(view, where);
+        prop[eid] = elemIO.read(view, where + eidBytes);
+        where += eidBytes + elemIO.bytes;
+        if (bucket && eid < capacity) markBucket(bucket, eid);
+      }
+      reader.where = where;
+    } else {
+      const flat = (prop as any)[$parentArray];
+      const length: number = prop[0].length;
+      const elemIO = elementIO!;
+      for (let i = 0; i < count; i++) {
+        const eid = eidIO.read(view, reader.where);
+        reader.where += eidBytes;
+        const start = eid * length;
+        const changed = reader.varint();
+        const whole = changed === length;
+        let where = reader.where;
+        for (let j = 0; j < changed; j++) {
+          let index = j;
+          if (!whole) {
+            index = indexIO!.read(view, where);
+            where += indexBytes;
+          }
+          flat[start + index] = elemIO.read(view, where);
+          where += elemIO.bytes;
+        }
+        reader.where = where;
+        if (bucket && eid < capacity) markBucket(bucket, eid);
       }
     }
   }
@@ -379,9 +462,15 @@ const applyComponentLayout = (
   if (layoutChanged) rebuildComponentBitTable(world);
 };
 
-/** Makes sure entityMasks has a generation for every component in the world. */
+/** Makes sure entityMasks has a generation of `size` entities for every component in the world. */
 const ensureMaskGenerations = (world: World, size: number) => {
   const max = maxGenerationIdOf(world);
+  for (let g = 0; g < world.entityMasks.length; g++) {
+    const masks = world.entityMasks[g];
+    if (masks.length >= size) continue;
+    world.entityMasks[g] = new Uint32Array(size);
+    world.entityMasks[g].set(masks);
+  }
   while (world.entityMasks.length <= max) world.entityMasks.push(new Uint32Array(size));
 };
 
@@ -396,7 +485,7 @@ type QueryData = {
 
 /**
  * Updates (or creates) the world's queries from serialized data. Returns the set of queries the
- * payload described and whether any new query object was created.
+ * payload described and whether the world's list of queries changed.
  */
 const applyQueries = (world: World, data: QueryData[]): { seen: Set<Query>; created: boolean } => {
   const seen = new Set<Query>();
@@ -428,10 +517,44 @@ const applyQueries = (world: World, data: QueryData[]): { seen: Set<Query>; crea
     }
     seen.add(query);
   }
+  if (orderQueries(world, data)) created = true;
   return { seen, created };
 };
 
-/** Recomputes membership for world queries that the payload did not describe. */
+const systemQueries = (world: World) => {
+  const queries = new Set<Query>();
+  const collect = (system: SystemImpl) => {
+    const query = system[$boundQuery];
+    if (query && system[$boundWorld] === world) queries.add(query);
+  };
+  world.systemQueryMap.forEach((systems) => systems.forEach(collect));
+  return queries;
+};
+
+/**
+ * Puts the world's queries in payload order, which decides hook order. Queries the payload lacks are
+ * dropped (they are created again on next use) unless a system is bound to them.
+ */
+const orderQueries = (world: World, data: QueryData[]): boolean => {
+  const names = Array.from(world.queryMap.keys());
+  if (names.length === data.length && names.every((name, i) => name === data[i].name)) return false;
+  const old = world.queryMap;
+  const bound = systemQueries(world);
+  const next = new Map<string, Query>();
+  for (let i = 0; i < data.length; i++) next.set(data[i].name, old.get(data[i].name)!);
+  old.forEach((query, name) => {
+    if (!next.has(name) && bound.has(query)) next.set(name, query);
+  });
+  world.queryMap = next;
+  world.queries.clear();
+  next.forEach((query) => {
+    (query as any)[$queryOrder] = world.queries.size;
+    world.queries.add(query);
+  });
+  return true;
+};
+
+/** Clears the component masks of removed entities, which v4 and v5 deltas do not carry. */
 const clearRemovedEntityMasks = (world: World, previousDense: number[]) => {
   const alive = world.entitySparseSet;
   const masks = world.entityMasks;
@@ -456,6 +579,7 @@ const clearEntities = (world: World) => {
   world.dirtyQueries.clear();
 };
 
+/** Recomputes membership for world queries that the payload did not describe. */
 const recomputeUnseenQueries = (world: World, seen: Set<Query>) => {
   world.queryMap.forEach((query) => {
     if (seen.has(query)) return;
@@ -504,19 +628,23 @@ const reattachComponentQueries = (world: World, saved: Map<WorldComponent, Query
     });
     return;
   }
+  // Same order as createWorld: the systems' queries sorted, then the rest in creation order.
+  const link = (wanted: boolean) =>
+    world.queryMap.forEach((query) => {
+      if (world.systemQueryMap.has(query.queryKey) !== wanted) return;
+      const components = query.queryKey.split("|");
+      for (let i = 0; i < components.length; i++) {
+        world.componentMap.get(componentKeyMap.get(components[i])!)!.queries.push(query);
+      }
+    });
   world.componentMap.forEach((component) => {
     component.queries = [];
   });
-  world.queryMap.forEach((query: Query) => {
-    const components = query.queryKey.split("|");
-    for (let i = 0; i < components.length; i++) {
-      const component = componentKeyMap.get(components[i])!;
-      world.componentMap.get(component)!.queries.push(query);
-    }
-  });
+  link(true);
   world.componentMap.forEach((component) => {
     sortComponentQueries(world, component.schema);
   });
+  link(false);
 };
 
 /****************************************************
@@ -581,18 +709,20 @@ export const deserializeFromBuffer = (
 
   const payloadSize = readPayloadSize(view);
   if (payloadSize !== null) assertFits(world, payloadSize);
+  (world as any)[$staleEntities] = undefined;
 
   let where = 0;
 
   const version = view.getUint16(where);
   where += 2;
 
-  // skip mode byte (0 = full, 1 = delta); full deserialization accepts either payload layout here
+  // skip mode byte (0 = full, 1 = delta)
   where += 1;
 
   if (where >= view.byteLength) {
     // Header-only payload: older serializers wrote an empty world this way.
     clearEntities(world);
+    resyncDeltaConsumers(world);
     return;
   }
 
@@ -607,10 +737,10 @@ export const deserializeFromBuffer = (
 
   let entityDense: number[];
   [where, entityDense] = readDenseFromBuffer(where, view, wide);
-  // A delta keeps the receiver's masks, so entities that were removed since the last frame have their
-  // component bits cleared here (otherwise they would still report components, and pass them on to
+  // v4 and v5 deltas keep the receiver's masks, so entities that were removed since the last frame have
+  // their component bits cleared here (otherwise they would still report components, and pass them on to
   // whatever entity reuses the id).
-  const previousDense = options?.skipStoreReset ? world.entitySparseSet.dense.slice() : null;
+  const previousDense = version < 6 && options?.skipStoreReset ? world.entitySparseSet.dense.slice() : null;
   world.entitySparseSet.reset(entityDense);
   if (previousDense) clearRemovedEntityMasks(world, previousDense);
 
@@ -637,13 +767,22 @@ export const deserializeFromBuffer = (
   where += 4;
   world.frame = frame;
 
+  const readString = (): string => {
+    let str: string;
+    if (version >= 6) {
+      const reader = new Reader(view, bytes, where);
+      str = reader.text();
+      where = reader.where;
+    } else [where, str] = deserializeString(where, view, bytes);
+    return str;
+  };
+
   const componentMapSize = view.getUint16(where);
   where += 2;
 
   const layout: ComponentLayoutEntry[] = new Array(componentMapSize);
   for (let i = 0; i < componentMapSize; i++) {
-    let componentType: string;
-    [where, componentType] = deserializeString(where, view, bytes);
+    const componentType = readString();
     const generationId = view.getUint32(where);
     where += 4;
     const bitflag = view.getUint32(where);
@@ -658,14 +797,12 @@ export const deserializeFromBuffer = (
   where += 2;
   const queryData: QueryData[] = new Array(queryMapSize);
   for (let i = 0; i < queryMapSize; i++) {
-    let name: string;
-    [where, name] = deserializeString(where, view, bytes);
+    const name = readString();
     let dense: number[];
     [where, dense] = readDenseFromBuffer(where, view, wide);
     let toRemoveDense: number[];
     [where, toRemoveDense] = readDenseFromBuffer(where, view, wide);
-    let queryKey: string;
-    [where, queryKey] = deserializeString(where, view, bytes);
+    const queryKey = readString();
     let masks: Record<number, number>;
     [where, masks] = deserializeNumberObject(where, view);
     let generations: number[];
@@ -678,19 +815,20 @@ export const deserializeFromBuffer = (
   const dirtyQueriesSize = view.getUint16(where);
   where += 2;
   for (let i = 0; i < dirtyQueriesSize; i++) {
-    let queryName: string;
-    [where, queryName] = deserializeString(where, view, bytes);
-    world.dirtyQueries.add(world.queryMap.get(queryName)!);
+    world.dirtyQueries.add(world.queryMap.get(readString())!);
   }
 
   const savedQueries = detachComponentQueries(world);
   try {
-    deserializeEntityBuffer(world, where, view, bytes);
+    if (version >= 6) {
+      deserializeEntities(world, new Reader(view, bytes, where), wide, !!options?.skipStoreReset);
+    } else deserializeLegacyEntities(world, where, view, bytes);
   } finally {
     reattachComponentQueries(world, savedQueries, created);
   }
 
   if (seen.size !== world.queryMap.size) recomputeUnseenQueries(world, seen);
+  if (version < 6 || !options?.skipStoreReset) resyncDeltaConsumers(world);
 };
 
 /****************************************************
@@ -714,10 +852,16 @@ const denseFromJSON = (dense: number[]) => dense.map((d) => (d === -1 ? null : d
 
 export const deserializeFromJSON = (world: World, serializedWorld: SerializedWorld) => {
   assertFits(world, serializedWorld.size);
+  (world as any)[$staleEntities] = undefined;
   world.entityCursor = serializedWorld.entityCursor;
   world.entitySparseSet.reset(serializedWorld.entitySparseSet.dense);
   world.removed = [...serializedWorld.removed];
   world.frame = serializedWorld.frame;
+  // The id reuse threshold depends on the size.
+  if (world.size !== serializedWorld.size) {
+    world.size = serializedWorld.size;
+    updateReuseThreshold(world);
+  }
 
   applyComponentLayout(
     world,
@@ -736,29 +880,41 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   const savedQueries = detachComponentQueries(world);
   let created = false;
   try {
-    serializedWorld.entities.forEach((entity: any) => {
-      const entityId = entity.entityId;
-      Object.keys(entity.components).forEach((componentKey) => {
-        const schema = componentKeyMap.get(componentKey)!;
-        const component = world.componentMap.get(schema)!;
-        const componentData = entity.components[componentKey];
-        addComponent(world, schema, entityId);
-        Object.keys(componentData).forEach((key) => {
-          const column = component.store[key];
-          const current = column[entityId];
-          if (ArrayBuffer.isView(current)) {
-            // Fixed-length array: copy into the column's own view. Through JSON text a typed array
-            // arrives as an index-keyed object.
-            (current as unknown as Float64Array).set(toArrayLike(componentData[key]));
-          } else {
-            column[entityId] = componentData[key];
-          }
+    const writeComponent = (entityId: number, component: WorldComponent, componentData: any) => {
+      Object.keys(componentData).forEach((key) => {
+        const column = component.store[key];
+        const current = column[entityId];
+        if (ArrayBuffer.isView(current)) {
+          // Fixed-length array: copy into the column's own view. Through JSON text a typed array
+          // arrives as an index-keyed object.
+          (current as unknown as Float64Array).set(toArrayLike(componentData[key]));
+        } else {
+          // Cloned, so the payload can be loaded again.
+          column[entityId] = fastClone(componentData[key]);
+        }
+      });
+    };
+    const eachComponent = (
+      entities: SerializedEntity[],
+      apply: (entityId: number, component: WorldComponent, componentData: any) => void,
+    ) => {
+      entities.forEach(({ entityId, components }) => {
+        Object.keys(components).forEach((type) => {
+          apply(entityId, world.componentMap.get(componentKeyMap.get(type)!)!, components[type]);
         });
       });
+    };
+    eachComponent(serializedWorld.entities, (entityId, component, componentData) => {
+      addComponent(world, component.schema as any, entityId);
+      writeComponent(entityId, component, componentData);
+    });
+    if (serializedWorld.residual) eachComponent(serializedWorld.residual, writeComponent);
+    serializedWorld.unset?.forEach(([entityId, type, key]) => {
+      world.componentMap.get(componentKeyMap.get(type)!)!.store[key][entityId] = undefined;
     });
 
     const queryMap = serializedWorld.queryMap;
-    const queryData: QueryData[] = Object.keys(queryMap).map((name) => {
+    const queryData: QueryData[] = (serializedWorld.queryOrder ?? Object.keys(queryMap)).map((name) => {
       const q: SerializedQuery = queryMap[name];
       return {
         name,
@@ -782,8 +938,17 @@ export const deserializeFromJSON = (world: World, serializedWorld: SerializedWor
   } finally {
     reattachComponentQueries(world, savedQueries, created);
   }
+  resyncDeltaConsumers(world);
 
   return world;
+};
+
+const assertNotDelta = (view: DataView) => {
+  if (view.byteLength > 2 && view.getUint8(2) === 1) {
+    throw new Error(
+      "minECS - this payload is a delta; apply it with applyDelta to a world that has the payloads before it",
+    );
+  }
 };
 
 /**
@@ -799,12 +964,18 @@ export const deserializeWorld = (
   let world = typeof target === "function" ? target : undefined;
   const options = typeof target === "function" ? undefined : target;
   if (serializedWorld instanceof ArrayBuffer || ArrayBuffer.isView(serializedWorld)) {
-    world ??= createWorld(readPayloadSize(toViews(serializedWorld).view) ?? undefined, options);
+    const { view } = toViews(serializedWorld);
+    const size = readPayloadSize(view);
+    assertNotDelta(view);
+    world ??= createWorld(size ?? undefined, options);
     deserializeFromBuffer(world, serializedWorld);
     return world;
   } else if (typeof serializedWorld === "string") {
     const bytes = Base64.toUint8Array(serializedWorld);
-    world ??= createWorld(readPayloadSize(toViews(bytes).view) ?? undefined, options);
+    const { view } = toViews(bytes);
+    const size = readPayloadSize(view);
+    assertNotDelta(view);
+    world ??= createWorld(size ?? undefined, options);
     deserializeFromBuffer(world, bytes);
     return world;
   } else {
