@@ -65,6 +65,30 @@ impl Field {
 }
 
 impl Schema {
+    // A complete scalar bag in column order needs no projection or default
+    // writes. Check names and types together to avoid repeated key searches.
+    pub(crate) fn complete_scalars(&self, input: &Value) -> bool {
+        let Value::Object(object) = input else {
+            return false;
+        };
+        let Node::Object(entries) = &*object.read() else {
+            return false;
+        };
+        entries.len() == self.fields.len()
+            && entries
+                .iter()
+                .zip(&self.fields)
+                .all(|((key, value), field)| {
+                    key == &field.name
+                        && key != "type"
+                        && matches!(
+                            value,
+                            Value::Number(_) | Value::Bool(_) | Value::String(_) | Value::Wtf16(_)
+                        )
+                        && field.accepts(value)
+                })
+    }
+
     /// Validate a plain property bag and apply defaults in place, like
     /// `schema.validate` with Ajv's useDefaults. Component insertion prepares
     /// array overrides and projections before invoking this method.

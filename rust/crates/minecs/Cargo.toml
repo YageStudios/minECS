@@ -13,3 +13,11 @@ workspace = true
 [dependencies]
 base64.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "stress"
+harness = false
+
+[[bench]]
+name = "compare"
+harness = false

@@ -229,12 +229,26 @@ impl Column {
     /// Numeric fast paths require a typed column and a valid entity slot.
     #[inline]
     pub fn number(&self, eid: u32) -> f64 {
-        self.get(eid, 0)
+        // Keep the common scalar loads inline even when the fallback
+        // handles recursively shared views and integer conversions.
+        let i = eid as usize * self.length;
+        match &self.data {
+            Data::Typed(TypedArray::F64(values)) => values[i],
+            Data::Typed(TypedArray::F32(values)) => values[i] as f64,
+            Data::Typed(values) => values.number(i),
+            Data::Dynamic(_) => f64::NAN,
+        }
     }
 
     #[inline]
     pub fn set_number(&mut self, eid: u32, value: f64) {
-        self.set(eid, 0, value);
+        let i = eid as usize * self.length;
+        match &mut self.data {
+            Data::Typed(TypedArray::F64(values)) => values[i] = value,
+            Data::Typed(TypedArray::F32(values)) => values[i] = value as f32,
+            Data::Typed(values) => values.set_number(i, value),
+            Data::Dynamic(_) => {}
+        }
     }
 
     #[inline]

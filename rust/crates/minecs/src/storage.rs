@@ -69,6 +69,9 @@ impl Store {
         if self.layout.is_some() {
             return Err("minECS - raw store layout has no component schema".into());
         }
+        if schema.complete_scalars(overrides) {
+            return Ok(Some(overrides.clone()));
+        }
         let input = schema.prepare_overrides(overrides)?;
         let invalid = || {
             format!(

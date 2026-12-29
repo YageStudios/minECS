@@ -126,6 +126,14 @@ pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -
             let eid = entity(aliases, &op["entity"])?;
             match other {
                 "hasComponent" => return Ok(json!(world.has_component(cid, eid))),
+                "addComponent" if op["generated"] == true => {
+                    let coord = |key: &str| {
+                        op["data"][key]
+                            .as_f64()
+                            .ok_or("expected a numeric coordinate")
+                    };
+                    world.add_numbers(cid, eid, &[coord("x")?, coord("y")?])?;
+                }
                 "addComponent" => {
                     let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
                     world.add_component(cid, eid, &data, op["reset"] != false)?;

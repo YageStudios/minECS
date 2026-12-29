@@ -92,10 +92,14 @@ impl Tracking {
         }
     }
 
+    #[inline]
     pub(crate) fn mark(&mut self, cid: usize, field: usize, eid: u32) {
-        if eid >= self.capacity {
-            return;
+        if eid < self.capacity {
+            self.mark_column(cid, field, eid);
         }
+    }
+
+    fn mark_column(&mut self, cid: usize, field: usize, eid: u32) {
         if cid >= self.columns.len() {
             self.columns.resize_with(cid + 1, Vec::new);
         }

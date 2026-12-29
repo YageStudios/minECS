@@ -5,7 +5,7 @@
   {"op":"createWorld","size":1000},
   {"op":"addEntity","as":"player"},
   {"op":"addComponent","entity":"player","component":"Position"},
-  {"op":"addComponent","entity":"player","component":"Velocity","data":{"x":30,"y":30}},
+  {"op":"addComponent","entity":"player","component":"Velocity","generated":true,"data":{"x":30,"y":30}},
   {"op":"snapshot","entity":"player","component":"Position"},
   {"op":"stepWorld"},
   {"op":"snapshot"},

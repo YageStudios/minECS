@@ -120,11 +120,7 @@ impl World {
         overrides: &Value,
         reset: bool,
     ) -> Result<()> {
-        self.require_entity(eid)?;
-        if !self.is_component_registered(cid) {
-            self.register_component(cid)?;
-        }
-        if self.has_component(cid, eid) {
+        if !self.begin_add(cid, eid)? {
             return Ok(());
         }
         let c = self.components[cid].as_mut().unwrap();
@@ -135,6 +131,45 @@ impl World {
         }
         c.store
             .write_prepared(&self.schemas[cid], eid, input, reset)?;
+        self.join_component(cid, eid)
+    }
+
+    /// Add a complete row of numeric scalars in physical column order.
+    /// Generated constructors can pass a stack array instead of allocating a
+    /// property bag. Arithmetic inputs are JS numbers, converted on storage.
+    /// Use [Self::add_component] for missing fields, booleans, arrays or objects.
+    pub fn add_numbers(&mut self, cid: usize, eid: u32, values: &[f64]) -> Result<()> {
+        if !self.begin_add(cid, eid)? {
+            return Ok(());
+        }
+        let columns = &mut self.components[cid].as_mut().unwrap().store.columns;
+        if columns.len() != values.len()
+            || columns
+                .iter()
+                .any(|col| col.length() != 1 || col.is_fixed() || col.is_boolean())
+        {
+            return Err(format!(
+                "minECS - expected a complete row of numeric scalars for {}",
+                self.schemas[cid].name
+            ));
+        }
+        for (field, (column, &value)) in columns.iter_mut().zip(values).enumerate() {
+            column.set_number(eid, value);
+            self.tracking.mark(cid, field, eid);
+        }
+        self.join_component(cid, eid)
+    }
+
+    fn begin_add(&mut self, cid: usize, eid: u32) -> Result<bool> {
+        self.require_entity(eid)?;
+        if !self.is_component_registered(cid) {
+            self.register_component(cid)?;
+        }
+        Ok(!self.has_component(cid, eid))
+    }
+
+    fn join_component(&mut self, cid: usize, eid: u32) -> Result<()> {
+        let c = self.components[cid].as_ref().unwrap();
         self.masks[c.generation][eid as usize] |= c.bitflag;
         self.tracking.mark_mask(eid);
         self.update_queries(cid, eid)
