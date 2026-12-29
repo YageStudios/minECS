@@ -29,7 +29,11 @@ pub(super) fn write_array_index(out: &mut Vec<u8>, index: usize, width: usize) {
     out.extend_from_slice(&bytes[4 - width..]);
 }
 
-pub(crate) fn write_varint(out: &mut Vec<u8>, mut n: usize) {
+pub(crate) fn write_varint(out: &mut Vec<u8>, n: usize) {
+    write_varint64(out, n as u64);
+}
+
+pub(super) fn write_varint64(out: &mut Vec<u8>, mut n: u64) {
     while n >= 128 {
         out.push((n as u8) | 128);
         n >>= 7;
@@ -144,11 +148,15 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn varint(&mut self) -> Result<usize> {
+        usize::try_from(self.varint64()?).map_err(|_| "minECS - invalid varint".into())
+    }
+
+    pub(super) fn varint64(&mut self) -> Result<u64> {
         let mut value = 0;
-        for shift in (0..usize::BITS).step_by(7) {
+        for shift in (0..u64::BITS).step_by(7) {
             let byte = self.u8()?;
-            let bits = (byte & 127) as usize;
-            if bits > usize::MAX >> shift {
+            let bits = (byte & 127) as u64;
+            if bits > u64::MAX >> shift {
                 break;
             }
             value |= bits << shift;

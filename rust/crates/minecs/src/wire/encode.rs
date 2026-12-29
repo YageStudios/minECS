@@ -1,11 +1,11 @@
 use super::header::{DELTA, FULL, PATCH, VERSION, write_header};
-use super::io::{write_array_index, write_index, write_number, write_varint};
+use super::io::{write_array_index, write_index, write_number, write_varint, write_varint64};
 use super::lists::{same_layout, write_patches};
 use super::tracking::Pending;
-use super::values::ValueShadows;
+use super::values::{HeldPositions, ValueShadows};
 use super::{Key, column_plan};
 use crate::codec::{ObjectTable, ShapeTable};
-use crate::{Column, Header, NumericType, Result, Value, World};
+use crate::{Column, Header, NumericType, Result, TypedArray, Value, World};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -53,7 +53,7 @@ pub(super) fn encode(
     mut shadows: Option<&mut Shadows>,
     pending: Option<&Pending>,
     failed: bool,
-    sequence: usize,
+    sequence: u64,
 ) -> Result<()> {
     out.clear();
     let wide = world.size > 0xffff
@@ -89,7 +89,7 @@ pub(super) fn encode(
     out.push(mode);
     out.push(if wide { 4 } else { 2 });
     if pending.is_some() {
-        write_varint(out, sequence);
+        write_varint64(out, sequence);
     }
     if mode == PATCH {
         let previous = shadows
@@ -169,6 +169,7 @@ fn write_columns(
         .map(|v| v.scan(world, &keys, plan))
         .transpose()?;
     let mut table = ObjectTable::default();
+    let mut positions = HeldPositions::new();
     let mut shapes = ShapeTable::default();
     let start = out.len();
     out.extend_from_slice(&[0; 6]);
@@ -194,7 +195,7 @@ fn write_columns(
             for &eid in changed.ids(key) {
                 let value = column.raw(eid).unwrap_or(&Value::Undefined);
                 write_index(out, eid, plan.wide);
-                shadows.write(out, &mut table, changed, (key, eid), value)?;
+                shadows.write(out, &mut table, changed, &mut positions, (key, eid), value)?;
                 count += 1;
             }
         } else {
@@ -243,6 +244,23 @@ fn write_numeric(
     let force = plan.failed || plan.resend();
     let mut count = 0;
     if !column.is_fixed() {
+        // A full snapshot compares every field to an empty store. Reading the
+        // native number slice directly avoids per-entity type dispatch in sparse
+        // worlds. Bit comparison omits +0 while retaining -0 and every NaN.
+        if let (None, Some(TypedArray::F64(numbers))) = (plan.pending, column.typed_data()) {
+            for (eid, &n) in numbers[..plan.limit as usize].iter().enumerate() {
+                if n.to_bits() == 0 {
+                    continue;
+                }
+                write_index(out, eid as u32, plan.wide);
+                out.extend_from_slice(&n.to_be_bytes());
+                if let Some(p) = &mut previous {
+                    p.set_number(eid as u32, n);
+                }
+                count += 1;
+            }
+            return count;
+        }
         for eid in plan.candidates(ids) {
             let n = column.number(eid);
             if !force && same_number(n, previous.as_ref().map_or(0.0, |p| p.number(eid))) {

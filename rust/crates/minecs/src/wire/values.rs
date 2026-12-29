@@ -9,6 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 type Slot = (Key, u32);
 
+/// Built lazily for large unchanged slots and discarded after each packet.
+pub(super) type HeldPositions = HashMap<Slot, HashMap<usize, usize>>;
+
 struct Graph {
     bytes: Vec<u8>,
     objects: Vec<Object>,
@@ -281,6 +284,7 @@ impl ValueShadows {
         out: &mut Vec<u8>,
         table: &mut ObjectTable,
         changed: &Changes,
+        positions: &mut HeldPositions,
         slot: Slot,
         value: &Value,
     ) -> Result<()> {
@@ -307,8 +311,23 @@ impl ValueShadows {
             let Sent::Graph(graph) = self.sent.get(&slot)? else {
                 return None;
             };
-            let index = graph.objects.iter().rposition(|o| o == object)?;
-            Some((changed.pids[&slot.0], slot.1, graph.numbers[index]))
+            let number = if graph.objects.len() <= 16 {
+                let index = graph.objects.iter().rposition(|o| o == object)?;
+                graph.numbers[index]
+            } else {
+                // A frame can attach thousands of aliases into the same
+                // unchanged graph. Repeated reverse scans would be quadratic.
+                let numbers = positions.entry(slot).or_insert_with(|| {
+                    graph
+                        .objects
+                        .iter()
+                        .map(Object::id)
+                        .zip(graph.numbers.iter().copied())
+                        .collect()
+                });
+                *numbers.get(&object.id())?
+            };
+            Some((changed.pids[&slot.0], slot.1, number))
         };
         table.write_value(out, &mut self.shapes, value, held)
     }

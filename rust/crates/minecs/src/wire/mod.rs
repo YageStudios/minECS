@@ -64,10 +64,7 @@ impl Registry {
     /// Allocate a world sized for a trusted snapshot. For untrusted input,
     /// prefer [World::load_binary] with a caller-chosen capacity limit.
     pub fn deserialize_binary(&self, bytes: &[u8], options: WorldOptions) -> Result<World> {
-        let size = payload_size(bytes)?.unwrap_or(1000);
-        if bytes[2] != header::FULL {
-            return Err("minECS - this payload is a delta; apply it with applyDelta to a world that has the payloads before it".to_owned());
-        }
+        let size = header::full_size(bytes)?.unwrap_or(1000);
         let mut world = self.create_world(size, options)?;
         world.load_binary(bytes)?;
         Ok(world)
@@ -111,8 +108,8 @@ impl World {
         self.load_binary(&decode_base64(text)?)
     }
 
-    /// Apply a delta after its baseline. A skipped list patch requires a new
-    /// full snapshot, but replaying the immediately previous patch is valid.
+    /// Apply a delta after its baseline. Replay missing packets in order, or
+    /// load a full snapshot if they are unavailable. An immediate replay is valid.
     pub fn apply_delta(&mut self, bytes: &[u8]) -> Result<()> {
         decode::load(self, bytes, true)
     }
@@ -124,13 +121,33 @@ impl World {
 ///
 /// Changes are recorded by world accessors. For in-place edits to an object,
 /// read it through [World::read] within the same send interval as the edit.
+///
+/// ```
+/// use minecs::{DeltaSerializer, Field, FieldType, Registry, Schema, Value};
+///
+/// # fn main() -> minecs::Result<()> {
+/// let mut registry = Registry::new();
+/// registry.register(Schema::new("Position").field(Field::new("x", FieldType::Number)))?;
+/// let mut host = registry.create_world(16, Default::default())?;
+/// let entity = host.add_entity()?;
+/// host.add_component(0, entity, &Value::Undefined, true)?;
+///
+/// let mut stream = DeltaSerializer::new();
+/// let baseline = stream.serialize_view(&mut host)?;
+/// let mut peer = registry.deserialize_binary(baseline, Default::default())?;
+/// host.set_number(0, entity, 0, 42.);
+/// peer.apply_delta(stream.serialize_view(&mut host)?)?;
+/// assert_eq!(peer.number(0, entity, 0), 42.);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Default)]
 pub struct DeltaSerializer {
     owner: Option<Rc<()>>,
     shadows: Shadows,
     scratch: Vec<u8>,
     failed: bool,
-    sequence: usize,
+    sequence: u64,
 }
 
 impl DeltaSerializer {
@@ -145,6 +162,11 @@ impl DeltaSerializer {
 
     /// Borrow the serializer's scratch buffer until the next mutable use.
     pub fn serialize_view(&mut self, world: &mut World) -> Result<&[u8]> {
+        // Publishing splits the current batch for every peer. Reject a foreign
+        // world before that can change its next payload's order or duplicates.
+        if let Some(owner) = &self.owner {
+            world.tracking.pending_mut(owner)?;
+        }
         world.tracking.publish();
         let Some(owner) = self.owner.as_ref() else {
             world.tracking.resend();
@@ -166,6 +188,7 @@ impl DeltaSerializer {
         let next = self
             .sequence
             .checked_add(1)
+            .filter(|&n| n <= header::MAX_SEQUENCE)
             .ok_or("minECS - delta sequence overflow")?;
         let pending = std::mem::take(world.tracking.pending_mut(owner)?);
         match encode(
@@ -197,5 +220,38 @@ impl DeltaSerializer {
         self.owner = None;
         self.shadows = Shadows::default();
         self.failed = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_growth_and_the_javascript_safe_integer_limit() {
+        let registry = Registry::new();
+        let mut host = registry.create_world(4, Default::default()).unwrap();
+        let mut stream = DeltaSerializer::new();
+        let mut copy = registry
+            .deserialize_binary(
+                stream.serialize_view(&mut host).unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+        stream.sequence = u32::MAX as u64 - 1;
+        for expected in [[255, 255, 255, 255, 15], [128, 128, 128, 128, 16]] {
+            let packet = stream.serialize_view(&mut host).unwrap();
+            assert_eq!(packet[4..9], expected);
+            copy.apply_delta(packet).unwrap();
+        }
+        stream.sequence = (1u64 << 53) - 2;
+        let packet = stream.serialize_view(&mut host).unwrap();
+        assert_eq!(&packet[4..12], &[255, 255, 255, 255, 255, 255, 255, 15]);
+        assert!(
+            stream
+                .serialize(&mut host)
+                .unwrap_err()
+                .contains("delta sequence overflow")
+        );
     }
 }

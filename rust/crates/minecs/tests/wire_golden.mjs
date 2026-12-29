@@ -1,7 +1,7 @@
 // Run from the repository root. Only the checked-in TypeScript implementation writes these bytes.
 import { build } from "esbuild";
-import { writeFileSync } from "node:fs";
-import { deepStrictEqual, equal } from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { deepStrictEqual, equal, throws } from "node:assert/strict";
 
 const { outputFiles } = await build({
   entryPoints: ["src/index.ts"],
@@ -10,9 +10,25 @@ const { outputFiles } = await build({
   platform: "node",
   write: false,
 });
-const ecs = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { Schema, type, Component, defineQuery, createWorld, addEntity, addComponent, removeEntity,
-  disableComponent, stepWorld, serializeWorld, deserializeWorld, SerialMode, createDeltaSerializer, applyDelta } = ecs;
+const url = "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64");
+const ecs = await import(url);
+const {
+  Schema,
+  type,
+  Component,
+  defineQuery,
+  createWorld,
+  addEntity,
+  addComponent,
+  removeEntity,
+  disableComponent,
+  stepWorld,
+  serializeWorld,
+  deserializeWorld,
+  SerialMode,
+  createDeltaSerializer,
+  applyDelta,
+} = ecs;
 
 class Tag extends Schema {}
 Component("地球🚀")(Tag);
@@ -66,6 +82,19 @@ const delta = (name) => {
 };
 delta("whole_lists");
 delta("idle");
+
+// Sequence numbers are independent of the platform pointer width. Exercise
+// both sides of 2**32 by replacing only the one-byte sequence in two packets.
+const future = deserializeWorld(initial);
+for (const [name, number] of [
+  ["whole_lists", [255, 255, 255, 255, 15]],
+  ["idle", [128, 128, 128, 128, 16]],
+]) {
+  const bytes = Buffer.from(fixtures[name], "base64");
+  applyDelta(Buffer.concat([bytes.subarray(0, 4), Buffer.from(number), bytes.subarray(5)]), future);
+}
+deepStrictEqual(full(future), initial);
+
 stepWorld(world);
 world(Data, 3).graph = { same: node };
 first.v[1] = 0;
@@ -108,4 +137,50 @@ quirk(Data, 1).graph = new Map([[1, 2]]);
 void quirk(Data, 2).graph;
 capture("shape_alias", stream.serialize());
 
-writeFileSync(new URL("./wire_golden.json", import.meta.url), JSON.stringify(fixtures, null, 2) + "\n");
+// Validation precedes dirty marking, but a fixed-array copy can fail after
+// other writes. Serialize a snapshot so even unchanged marked fields are visible.
+const validation = createWorld(8);
+addEntity(validation);
+const tracked = createDeltaSerializer(validation);
+tracked.serialize();
+throws(() => addComponent(validation, Data, 0, { x: "bad" }));
+full(validation);
+capture("invalid_before_snapshot", tracked.serialize());
+throws(() => addComponent(validation, Data, 0, { x: 9, v: [1, 2, 3, 4] }));
+full(validation);
+capture("partial_before_snapshot", tracked.serialize());
+
+// A fresh registry keeps the earlier fixtures independent of these 63 tags.
+const boundary = await import(url + "#mask-boundary");
+const tags = Array.from({ length: 63 }, (_, i) => {
+  class Tag extends boundary.Schema {}
+  boundary.Component("Tag" + String(i).padStart(2, "0"))(Tag);
+  return Tag;
+});
+for (const count of [31, 62]) {
+  const options = { components: tags.slice(0, count), systems: [] };
+  const host = boundary.createWorld(4, options);
+  for (let id = 0; id < 3; id++) boundary.addComponent(host, tags[count - 31], boundary.addEntity(host));
+  for (const mode of [SerialMode.BINARY, SerialMode.BASE64, SerialMode.JSON]) {
+    const packet = boundary.serializeWorld(mode, host);
+    const peer = boundary.deserializeWorld(packet, boundary.createWorld(4, options));
+    const json = mode === SerialMode.JSON;
+    equal(peer.entityMasks.length, count / 31 + (json ? 0 : 1));
+    equal(boundary.hasComponent(peer, tags[count], 0), false);
+    boundary.addComponent(peer, tags[count], 2);
+    equal(peer.componentMap.get(tags[count]).generationId, count / 31 - (json ? 1 : 0));
+    equal(boundary.hasComponent(peer, tags[count], 0), json);
+  }
+}
+
+const file = new URL("./wire_golden.json", import.meta.url);
+if (process.argv.includes("--record")) {
+  writeFileSync(file, JSON.stringify(fixtures, null, 2) + "\n");
+} else {
+  deepStrictEqual(fixtures, JSON.parse(readFileSync(file, "utf8")));
+}
+console.log(
+  Object.keys(fixtures).length,
+  "TypeScript binary fixtures",
+  process.argv.includes("--record") ? "recorded" : "verified",
+);

@@ -1,4 +1,4 @@
-use super::header::{DELTA, FULL, PATCH, Prefix, payload_size, read_header};
+use super::header::{DELTA, PATCH, Prefix, full_size, payload_size, read_header};
 use super::io::Reader;
 use super::legacy::read_legacy;
 use super::lists::patch_header;
@@ -9,23 +9,22 @@ use std::collections::HashMap;
 
 /// List history is per receiving world. A full snapshot clears it.
 pub(crate) struct Received {
-    sequence: usize,
+    sequence: u64,
     header: Header,
 }
 
 pub(super) fn load(world: &mut World, bytes: &[u8], delta: bool) -> Result<()> {
-    if delta {
+    let size = if delta {
         let mode = *bytes.get(2).ok_or("minECS - payload is truncated")?;
         if !matches!(mode, DELTA | PATCH) {
             return Err(format!("applyDelta expects delta mode (1), got: {mode}"));
         }
-    }
-    let size = payload_size(bytes)?;
+        payload_size(bytes)?
+    } else {
+        full_size(bytes)?
+    };
     let mut reader = Reader::new(bytes);
     let prefix = Prefix::read(&mut reader)?;
-    if !delta && prefix.mode != FULL {
-        return Err("minECS - this payload is a delta; apply it with applyDelta to a world that has the payloads before it".to_owned());
-    }
     let Some(size) = size else {
         world.clear_entities();
         return Ok(());
@@ -64,7 +63,11 @@ pub(super) fn load(world: &mut World, bytes: &[u8], delta: bool) -> Result<()> {
         for eid in previous {
             if !world.entity_exists(eid) {
                 for masks in &mut world.masks {
-                    masks[eid as usize] = 0;
+                    // New generations allocated by this load can be shorter
+                    // than the old world and have nothing to clear at this id.
+                    if let Some(mask) = masks.get_mut(eid as usize) {
+                        *mask = 0;
+                    }
                 }
             }
         }

@@ -7,6 +7,8 @@ pub(super) const VERSION: u16 = 6;
 pub(super) const FULL: u8 = 0;
 pub(super) const DELTA: u8 = 1;
 pub(super) const PATCH: u8 = 2;
+// Sequence numbers must increment exactly in JavaScript and on wasm32.
+pub(super) const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 const INVALID_LENGTH: &str = "minECS - invalid payload length";
 
 #[derive(Clone, Copy)]
@@ -14,7 +16,7 @@ pub(super) struct Prefix {
     pub version: u16,
     pub mode: u8,
     pub wide: bool,
-    pub sequence: usize,
+    pub sequence: u64,
 }
 
 impl Prefix {
@@ -44,7 +46,10 @@ impl Prefix {
             };
         }
         if version >= 6 && mode != FULL {
-            prefix.sequence = reader.varint()?;
+            prefix.sequence = reader.varint64()?;
+            if prefix.sequence > MAX_SEQUENCE {
+                return Err("minECS - delta sequence overflow".into());
+            }
         }
         Ok(prefix)
     }
@@ -73,6 +78,14 @@ pub fn payload_size(bytes: &[u8]) -> Result<Option<u32>> {
     }
     reader.index(prefix.wide)?;
     reader.index(prefix.wide).map(Some)
+}
+
+pub(super) fn full_size(bytes: &[u8]) -> Result<Option<u32>> {
+    let size = payload_size(bytes)?;
+    if bytes[2] != FULL {
+        return Err("minECS - this payload is a delta; apply it with applyDelta to a world that has the payloads before it".to_owned());
+    }
+    Ok(size)
 }
 
 fn write_count(out: &mut Vec<u8>, len: usize) -> Result<()> {
