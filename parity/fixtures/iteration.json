@@ -1,0 +1,32 @@
+[
+  {"op":"registerComponent","name":"Unit","fields":{"n":{"type":"uint8","default":0}}},
+  {"op":"registerComponent","name":"Late"},
+  {"op":"registerSystem","name":"Auto","components":["Unit"],"onRun":[
+    {"op":"spawn","ifEntity":0,"ifFrame":1,"component":"Unit","data":{"n":7}},
+    {"op":"removeEntity","ifEntity":0,"ifFrame":1,"entity":2},
+    {"op":"increment","component":"Unit","field":"n","value":1}
+  ]},
+  {"op":"registerSystem","name":"Second","components":["Unit"],"onRun":[
+    {"op":"removeComponent","ifEntity":0,"ifFrame":2,"entity":1,"component":"Unit"},
+    {"op":"query","ifEntity":0,"ifFrame":2,"components":["Unit"]},
+    {"op":"throw","ifEntity":3,"ifFrame":3,"value":"stop"}
+  ]},
+  {"op":"registerSystem","name":"Cleanup","components":["Unit"],"onCleanup":[{"op":"addComponent","component":"Late"}]},
+  {"op":"registerSystem","name":"Again","components":["Late"]},
+  {"op":"createWorld","size":10},
+  {"op":"addEntity","as":"a"},
+  {"op":"addEntity","as":"b"},
+  {"op":"addEntity","as":"c"},
+  {"op":"addComponent","entity":"a","component":"Unit"},
+  {"op":"addComponent","entity":"b","component":"Unit"},
+  {"op":"addComponent","entity":"c","component":"Unit"},
+  {"op":"stepWorld"},
+  {"op":"snapshot","component":"Unit","entity":"c"},
+  {"op":"stepWorld"},
+  {"op":"stepWorld"},
+  {"op":"stepWorld"},
+  {"op":"snapshot"},
+  {"op":"removeEntity","entity":"a"},
+  {"op":"removeEntity","entity":"a"},
+  {"op":"stepWorld"}
+]
