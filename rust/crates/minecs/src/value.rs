@@ -6,6 +6,7 @@ mod json;
 mod number;
 
 pub use graph::{Node, Object, ObjectMut};
+pub(crate) use number::UNDEFINED_NUMBER;
 pub use number::{to_int32, to_uint32};
 
 use crate::Result;

@@ -25,10 +25,23 @@ pub struct Store {
 impl Store {
     /// Build typed and dynamic columns and prepare the empty-override validation result.
     pub fn new(schema: &Schema, capacity: usize) -> Result<Self> {
+        Self::for_world(schema, capacity, capacity)
+    }
+
+    // A late registration uses the current size for TypedArrays. Dynamic
+    // JS arrays can still grow back to the original world's full capacity.
+    pub(crate) fn for_world(schema: &Schema, size: usize, capacity: usize) -> Result<Self> {
         let columns = schema
             .fields
             .iter()
-            .map(|field| Column::new(&field.kind, capacity))
+            .map(|field| {
+                let slots = if field.kind.numeric().is_some() {
+                    size
+                } else {
+                    capacity
+                };
+                Column::new(&field.kind, slots)
+            })
             .collect::<Result<_>>()?;
         Ok(Self {
             columns,
@@ -38,7 +51,7 @@ impl Store {
         })
     }
 
-    /// Number of addressable entity slots in each column.
+    /// Logical slot limit. Late-registered typed columns can be shorter after a load.
     pub const fn capacity(&self) -> usize {
         self.capacity
     }
@@ -112,7 +125,7 @@ impl Store {
                     if column.is_fixed() && value == Value::Undefined {
                         continue;
                     }
-                    column.replace(eid, value)?;
+                    column.initialize(eid, value)?;
                 }
             }
         } else if let Some(defaults) = &self.defaults {
@@ -123,7 +136,7 @@ impl Store {
                     } else {
                         value.deep_clone()
                     };
-                    column.replace(eid, value)?;
+                    column.initialize(eid, value)?;
                 }
             }
         }

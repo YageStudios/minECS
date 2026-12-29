@@ -102,7 +102,7 @@ impl World {
         self.components[cid] = Some(WorldComponent {
             generation: self.masks.len() - 1,
             bitflag: self.bitflag,
-            store: Store::new(schema, self.capacity as usize)?,
+            store: Store::for_world(schema, self.size as usize, self.capacity as usize)?,
             queries,
         });
         self.order.push(cid);
@@ -234,7 +234,7 @@ impl World {
             return Ok(Value::Undefined);
         };
         if col.kind().is_some() && !col.is_fixed() {
-            return Ok(if eid >= self.capacity {
+            return Ok(if eid as usize >= col.capacity() {
                 Value::Undefined
             } else {
                 col.number(eid).into()

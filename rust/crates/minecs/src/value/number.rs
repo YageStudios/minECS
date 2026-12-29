@@ -2,6 +2,9 @@ use super::{Node, Value};
 use crate::Result;
 use std::collections::HashSet;
 
+// V8's cold typed-array undefined conversion, visible in wire bytes.
+pub(crate) const UNDEFINED_NUMBER: f64 = f64::from_bits(0xfff6_ffff_fff6_ffff);
+
 /// JavaScript ToUint32. A Rust float-to-int cast alone saturates out of range.
 #[inline]
 pub fn to_uint32(value: f64) -> u32 {
@@ -66,9 +69,7 @@ impl Value {
             Self::Number(x) => *x,
             Self::Null => 0.0,
             Self::Bool(b) => f64::from(*b),
-            // V8's cold typed-array undefined conversion. The NaN payload is
-            // observable when serialized by DataView; see schema-reference.json.
-            Self::Undefined | Self::Hole => f64::from_bits(0xfff6_ffff_fff6_ffff),
+            Self::Undefined | Self::Hole => UNDEFINED_NUMBER,
             Self::String(s) => parse_js_number(s),
             Self::Wtf16(_) => f64::NAN,
             Self::BigInt(_) => return Err("Cannot convert a BigInt value to a number".into()),

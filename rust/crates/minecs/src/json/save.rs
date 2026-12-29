@@ -64,6 +64,9 @@ impl World {
                         .iter()
                         .zip(&schema.fields)
                         .filter_map(|(col, field)| {
+                            if eid as usize >= col.capacity() {
+                                return None;
+                            }
                             let value = col.read(eid);
                             if value == Value::Undefined {
                                 return None;
@@ -102,7 +105,9 @@ impl World {
                         }
                         continue;
                     }
-                    let value = if col.is_fixed() {
+                    let value = if eid as usize >= col.capacity() {
+                        Value::Undefined
+                    } else if col.is_fixed() {
                         if (0..col.length()).all(|i| col.get(eid, i).to_bits() == 0) {
                             continue;
                         }

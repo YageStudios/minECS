@@ -1,4 +1,5 @@
 use super::{NumericType, TypedArray};
+use crate::value::UNDEFINED_NUMBER;
 use crate::{FieldType, Node, Object, Result, Value};
 use std::collections::HashMap;
 
@@ -209,6 +210,28 @@ impl Column {
         self.replace(eid, value.clone())
     }
 
+    pub(super) fn initialize(&mut self, eid: u32, value: Value) -> Result<()> {
+        // addComponent copies short plain arrays through the flat backing
+        // store. An out-of-bounds copy is ignored. Accessor assignment still
+        // invokes .set on the missing per-entity view and fails.
+        if self.fixed {
+            if matches!(value, Value::Null) {
+                return Err(
+                    "Cannot destructure property 'length' of 'value' as it is null.".into(),
+                );
+            }
+            if eid as usize >= self.capacity() {
+                if let Value::Object(array) = &value {
+                    let width = self.length.min(32);
+                    if matches!(&*array.read(), Node::Array(items) if items.len() <= width) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.replace(eid, value)
+    }
+
     /// Direct store assignment, used by addComponent and binary loading.
     pub fn replace(&mut self, eid: u32, value: Value) -> Result<()> {
         let i = eid as usize;
@@ -239,32 +262,44 @@ impl Column {
     pub fn number(&self, eid: u32) -> f64 {
         // Keep the common scalar loads inline even when the fallback
         // handles recursively shared views and integer conversions.
-        let i = eid as usize * self.length;
+        let i = (eid as usize).saturating_mul(self.length);
         match &self.data {
-            Data::Typed(TypedArray::F64(values)) => values[i],
-            Data::Typed(TypedArray::F32(values)) => values[i] as f64,
-            Data::Typed(values) => values.number(i),
-            Data::Dynamic(_) => f64::NAN,
+            Data::Typed(TypedArray::F64(values)) => {
+                values.get(i).copied().unwrap_or(UNDEFINED_NUMBER)
+            }
+            Data::Typed(TypedArray::F32(values)) => {
+                values.get(i).map_or(UNDEFINED_NUMBER, |&v| v as f64)
+            }
+            Data::Typed(values) if i < values.len() => values.number(i),
+            _ => UNDEFINED_NUMBER,
         }
     }
 
     /// Store the first numeric element of an allocated slot, applying JS width conversion.
     #[inline]
     pub fn set_number(&mut self, eid: u32, value: f64) {
-        let i = eid as usize * self.length;
+        let i = (eid as usize).saturating_mul(self.length);
         match &mut self.data {
-            Data::Typed(TypedArray::F64(values)) => values[i] = value,
-            Data::Typed(TypedArray::F32(values)) => values[i] = value as f32,
-            Data::Typed(values) => values.set_number(i, value),
-            Data::Dynamic(_) => {}
+            Data::Typed(TypedArray::F64(values)) => {
+                if let Some(slot) = values.get_mut(i) {
+                    *slot = value;
+                }
+            }
+            Data::Typed(TypedArray::F32(values)) => {
+                if let Some(slot) = values.get_mut(i) {
+                    *slot = value as f32;
+                }
+            }
+            Data::Typed(values) if i < values.len() => values.set_number(i, value),
+            _ => {}
         }
     }
 
     /// Read a numeric element. An index beyond the row width produces NaN.
     #[inline]
     pub fn get(&self, eid: u32, index: usize) -> f64 {
-        if index >= self.length {
-            return f64::NAN;
+        if index >= self.length || eid as usize >= self.capacity() {
+            return UNDEFINED_NUMBER;
         }
         match &self.data {
             Data::Typed(values) => values.number(eid as usize * self.length + index),
@@ -275,7 +310,7 @@ impl Column {
     /// Assign one numeric element. As with TypedArray, indices past the row are ignored.
     #[inline]
     pub fn set(&mut self, eid: u32, index: usize, value: f64) {
-        if index >= self.length {
+        if index >= self.length || eid as usize >= self.capacity() {
             return;
         }
         if let Data::Typed(values) = &mut self.data {
@@ -286,6 +321,9 @@ impl Column {
     /// Clear an allocated row, retaining any outstanding fixed-array view.
     pub fn reset_for(&mut self, eid: u32) {
         let i = eid as usize;
+        if i >= self.capacity() {
+            return;
+        }
         match &mut self.data {
             Data::Typed(values) => {
                 let start = i * self.length;

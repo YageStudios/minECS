@@ -242,12 +242,20 @@ fn write_numeric(
     mut previous: Option<&mut Column>,
 ) -> u32 {
     let force = plan.failed || plan.resend();
+    // A baseline populates a new shadow. Compare to zero even where a
+    // late-registered column is shorter than the world's original capacity.
+    let baseline = plan.pending.is_none();
     let mut count = 0;
     if !column.is_fixed() {
         // A full snapshot compares every field to an empty store. Reading the
         // native number slice directly avoids per-entity type dispatch in sparse
         // worlds. Bit comparison omits +0 while retaining -0 and every NaN.
-        if let (None, Some(TypedArray::F64(numbers))) = (plan.pending, column.typed_data()) {
+        if let (None, Some(TypedArray::F64(numbers))) = (
+            plan.pending,
+            column
+                .typed_data()
+                .filter(|values| values.len() >= plan.limit as usize),
+        ) {
             for (eid, &n) in numbers[..plan.limit as usize].iter().enumerate() {
                 if n.to_bits() == 0 {
                     continue;
@@ -263,7 +271,8 @@ fn write_numeric(
         }
         for eid in plan.candidates(ids) {
             let n = column.number(eid);
-            if !force && same_number(n, previous.as_ref().map_or(0.0, |p| p.number(eid))) {
+            let old = previous.as_ref().filter(|_| !baseline);
+            if !force && same_number(n, old.map_or(0.0, |p| p.number(eid))) {
                 continue;
             }
             write_index(out, eid, plan.wide);
@@ -278,14 +287,12 @@ fn write_numeric(
 
     let len = column.length();
     for eid in plan.candidates(ids) {
+        let old = previous.as_ref().filter(|_| !baseline);
         let changed = if force {
             len
         } else {
             (0..len)
-                .filter(|&i| {
-                    let old = previous.as_ref().map_or(0.0, |p| p.get(eid, i));
-                    !same_number(column.get(eid, i), old)
-                })
+                .filter(|&i| !same_number(column.get(eid, i), old.map_or(0.0, |p| p.get(eid, i))))
                 .count()
         };
         if changed == 0 {
@@ -297,7 +304,8 @@ fn write_numeric(
         for i in 0..len {
             let n = column.get(eid, i);
             if changed < len {
-                if same_number(n, previous.as_ref().map_or(0.0, |p| p.get(eid, i))) {
+                let old = previous.as_ref().filter(|_| !baseline);
+                if same_number(n, old.map_or(0.0, |p| p.get(eid, i))) {
                     continue;
                 }
                 write_array_index(out, i, column.index_bytes());
