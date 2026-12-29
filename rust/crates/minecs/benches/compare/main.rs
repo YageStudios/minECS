@@ -5,6 +5,8 @@ mod complex;
 #[path = "../../examples/generated/bench.rs"]
 pub mod generated;
 mod mixed;
+#[path = "../support/mod.rs"]
+mod support;
 use minecs::Result;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -20,17 +22,6 @@ impl Measurements {
         self.0.insert(name, start.elapsed().as_secs_f64() * 1000.);
         Ok(value)
     }
-}
-
-fn rss() -> Option<usize> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    status
-        .lines()
-        .find(|line| line.starts_with("VmHWM:"))?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
 }
 
 fn checksum(bytes: &[u8]) -> u32 {
@@ -61,7 +52,7 @@ fn main() -> Result<()> {
         if i >= warm {
             println!(
                 "{}",
-                json!({"row":row.0,"rss":rss(),"full":full.len(),"delta":delta.len(),"checks":[checksum(&full),checksum(&delta)]})
+                json!({"row":row.0,"rss":support::peak_rss_kib(),"full":full.len(),"delta":delta.len(),"checks":[checksum(&full),checksum(&delta)]})
             );
         }
     }

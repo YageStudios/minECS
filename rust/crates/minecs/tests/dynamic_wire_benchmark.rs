@@ -1,5 +1,6 @@
 //! Time sparse and dense dynamic column scans separately from construction.
 use minecs::{DeltaSerializer, Field, FieldType, Registry, Result, Schema, Value};
+use serde_json::json;
 use std::{hint::black_box, time::Instant};
 
 #[test]
@@ -36,8 +37,9 @@ fn dynamic_packets() -> Result<()> {
             assert!(expected == bytes, "delta baseline changed");
         }
         println!(
-            "count={count} stride={stride} bytes={} snapshot_ns={snapshot:?} baseline_ns={baseline:?}",
-            expected.len()
+            "{}",
+            json!({"count":count,"stride":stride,"bytes":expected.len(),
+                         "snapshot_ns":snapshot, "baseline_ns":baseline})
         );
     }
     Ok(())

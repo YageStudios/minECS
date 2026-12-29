@@ -1,4 +1,5 @@
 //! The workload in test/benchmark-stress.test.ts. Run with cargo bench --bench stress.
+mod support;
 use minecs::*;
 use std::time::Instant;
 
@@ -125,6 +126,9 @@ fn main() -> Result<()> {
         "post-delta bytes differ"
     );
     println!("Verified replica bytes.");
+    if let Some(rss) = support::peak_rss_kib() {
+        println!("Peak RSS KiB {rss}");
+    }
     if let Some(directory) = exchange {
         // The cross-language runner owns this temporary directory. Keep
         // file I/O and additional loads outside every timed interval.

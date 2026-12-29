@@ -1,5 +1,6 @@
 //! End-to-end dynamic insertion, including a fresh JS-style bag per entity.
 use minecs::{Field, FieldType, Registry, Result, Schema, Value};
+use serde_json::json;
 use std::{hint::black_box, time::Instant};
 
 const N: u32 = 50_000;
@@ -53,7 +54,7 @@ fn insertion_order() -> Result<()> {
             let ns = (0..12)
                 .map(|_| measure(&registry, keys, &order))
                 .collect::<Result<Vec<_>>>()?;
-            println!("width={width} input={kind} ns={ns:?}");
+            println!("{}", json!({"width":width,"input":kind,"ns":ns}));
         }
     }
     Ok(())
