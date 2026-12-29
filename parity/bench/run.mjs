@@ -37,7 +37,11 @@ const report = {
   warmup,
   runs: [],
 };
-const median = (a) => a.slice().sort((a, b) => a - b)[Math.floor(a.length / 2)];
+function median(values) {
+  const ordered = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(ordered.length / 2);
+  return ordered.length % 2 ? ordered[mid] : (ordered[mid - 1] + ordered[mid]) / 2;
+}
 for (const [mode, scales] of [
   ["basic", [1000, 5000, 10000, 50000]],
   ["mixed", [1000]],

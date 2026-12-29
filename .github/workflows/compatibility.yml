@@ -1,0 +1,84 @@
+name: minECS compatibility
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stress:
+        description: Run the four-million-entity benchmarks
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+          cache: npm
+      - run: npm ci
+      - run: npm run tsc
+      - run: npm run test:ts
+      - if: inputs.stress
+        run: npm run stress
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+
+  native:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy,llvm-tools-preview --target wasm32-unknown-unknown
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --release
+      - run: cargo run --locked -p minecs --example generated
+      - run: cargo run --locked -p minecs --example handwritten
+      - run: cargo test --locked --release -p minecs --test reference
+        env:
+          PARITY_SEEDS: 500
+      - run: cargo doc --locked --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo build --locked --release -p minecs --target wasm32-unknown-unknown
+      - run: node wasm.mjs
+      - run: node coverage.mjs
+      - if: inputs.stress
+        run: cargo bench --locked --bench stress
+
+  differential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+          cache: npm
+      - run: rustup default stable
+      - run: npm ci
+      - run: npm run test:parity
+      - run: npm run test:legacy
+      - run: npm run parity:record
+      - run: git diff --exit-code -- parity rust/crates/minecs/tests
+      - run: npm run test:parity:extended
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: replay-failures
+          path: parity/reports/local/
+          if-no-files-found: ignore
