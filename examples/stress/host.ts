@@ -1,9 +1,16 @@
 // Runs one world for the page, in a worker or on the page itself.
 import { deserializeWorld, SerialMode, serializeWorld, type World } from "minecs";
-import { checksum, type Command, type Config, type Context, setContext, spawn, unitColumns } from "./sim";
+import { checksum, type Command, type Config, type Context, corrupt, setContext, spawn } from "./sim";
 
 export type ToHost =
-  | { type: "start"; config: Config; index: number; grid: ArrayBufferLike; spawn: boolean }
+  | {
+      type: "start";
+      config: Config;
+      index: number;
+      screen: ArrayBufferLike;
+      tank: ArrayBufferLike | null;
+      spawn: boolean;
+    }
   | { type: "commands"; commands: (Command | null)[] }
   | { type: "snapshot" }
   | { type: "load"; payload: ArrayBuffer }
@@ -22,7 +29,7 @@ export const createHost = (world: World, post: (message: FromHost, transfer?: Tr
   return {
     handle(message: ToHost) {
       if (message.type === "start") {
-        context = setContext(world, message.config, message.grid);
+        context = setContext(world, message.config, message.index, message.screen, message.tank);
         context.stepped = () => {
           if (world.frame % CHECK_EVERY === 0) post({ type: "checksum", tick: world.frame, value: checksum(world) });
         };
@@ -36,10 +43,10 @@ export const createHost = (world: World, post: (message: FromHost, transfer?: Tr
         post({ type: "snapshot", payload }, [payload]);
       } else if (message.type === "load") {
         deserializeWorld(message.payload, world);
-        context.grid.progress[0] = world.frame * (context.cellOf.length + 1);
+        context.screen.progress[0] = world.frame * (context.count + 1);
         post({ type: "ready", tick: world.frame });
       } else if (message.type === "corrupt") {
-        unitColumns(world).x[1000] += 1;
+        corrupt(world);
       }
     },
   };

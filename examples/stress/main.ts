@@ -1,29 +1,36 @@
 // The page: draws, reads the input and keeps the players in step. The worlds run in workers.
 import { createWorld, stepWorld, stepWorldDraw, type World } from "minecs";
-import { createRenderer, drawn, labels, setDrawContext, setView } from "./draw";
+import { createUnitRenderer, labels, openCanvas, setDrawContext, setView, type View } from "./draw";
 import { createHost, type FromHost, type ToHost } from "./host";
 import { connect, type Message, type Net } from "./net";
 import {
   type Command,
+  componentsOf,
   type Config,
-  type Grid,
-  gridBytes,
   mapSizeOf,
+  type Mode,
   moveCamera,
-  openGrid,
   Player,
+  picturesOf,
   PLAYERS,
+  screenOf,
+  tankOf,
   TICK_MS,
   unitsPerWorld,
+  waterColumns,
+  worldSize,
   ZOOMS,
 } from "./sim";
+import { askPicture, CELL, type Pictures, type Screen } from "./screen";
+import { placeOf } from "./water";
+import { createWaterRenderer } from "./waterDraw";
 
 /** Ticks between giving a command and running it, which is the time it has to reach the other player. */
 const DELAY = 3;
 /** Ticks the workers may be behind before the page stops giving them more. */
 const BACKLOG = 2;
 
-type Part = { world: World; grid: Grid; post: (message: ToHost) => void };
+type Part = { world: World; screen: Screen; post: (message: ToHost) => void };
 
 const params = new URLSearchParams(location.search);
 const room = params.get("room");
@@ -33,14 +40,25 @@ const canvas = $<HTMLCanvasElement>("map");
 const minimap = $<HTMLCanvasElement>("minimap");
 const graph = $<HTMLCanvasElement>("graph");
 const names = $<HTMLCanvasElement>("names");
-const render = createRenderer(canvas);
+const gl = openCanvas(canvas);
+
+const mode: Mode = params.get("mode") === "units" ? "units" : "water";
+const workers = params.get("workers") !== "0";
+/** Half of the threads, since the other half shares their cores. */
+const usualWorlds = 2 ** Math.floor(Math.log2(Math.max(2, Math.min(32, navigator.hardwareConcurrency)) / 2));
 
 let config: Config = {
-  units: Math.min(32e6, Math.max(1e4, Number(params.get("units")) || 2e6)),
-  worlds: Math.min(16, Math.max(1, Number(params.get("worlds")) || 4)),
-  workers: params.get("workers") !== "0",
+  mode,
+  units: Math.min(32e6, Math.max(1e4, Number(params.get("units")) || 4e6)),
+  // The worlds of the water wait for each other, which the page cannot do
+  worlds: mode === "water" && !workers ? 1 : Math.min(16, Math.max(1, Number(params.get("worlds")) || usualWorlds)),
+  workers,
 };
 let parts: Part[] = [];
+let pictures: Pictures | null = null;
+/** Draws the map, for a scale in pixels of the screen. Returns how many units or cells. */
+let render: (view: View, scale: number) => number;
+let water: ReturnType<typeof createWaterRenderer> | null = null;
 let map = 0;
 let me = 0;
 let ready = false;
@@ -59,9 +77,29 @@ const open = (next: Config, spawn: boolean) => {
   map = mapSizeOf(config);
   let loading = config.worlds;
 
+  const tank = tankOf(config);
+  pictures = tank && picturesOf(config, tank);
+  if (pictures) {
+    water = createWaterRenderer(gl, map);
+    render = (view, scale) => water!.render(pictures!, view, scale);
+  } else {
+    const draw = createUnitRenderer(gl);
+    render = (view, scale) =>
+      draw(
+        parts.map(({ screen }) => screen),
+        view,
+        scale,
+      );
+  }
+  $("kind").textContent = tank ? "cells" : "units";
+  $("corrupt").textContent = tank ? "Add water here only" : "Move one unit here only";
+  $("help").textContent = tank
+    ? "Hold the mouse to pour water, drag with the right button or WASD to move, wheel to zoom"
+    : "Drag or WASD to move, wheel to zoom, click to call your units";
   parts = Array.from({ length: config.worlds }, (_, index) => {
-    const size = unitsPerWorld(config) + PLAYERS;
-    const memory = new SharedArrayBuffer(gridBytes(config));
+    const size = worldSize(config);
+    const components = componentsOf(config);
+    const screen = screenOf(config);
     const receive = (message: FromHost) => {
       if (message.type === "ready" && --loading === 0) begin(message.tick);
       else if (message.type === "checksum") onChecksum(index, message.tick, message.value);
@@ -74,24 +112,24 @@ const open = (next: Config, spawn: boolean) => {
       const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
       worker.addEventListener("message", ({ data }) => receive(data));
       worker.addEventListener("error", ({ message }) => say(message));
-      world = createWorld(size, { worker });
+      world = createWorld(size, { worker, components });
       post = (message) => worker.postMessage(message);
     } else {
-      world = createWorld(size);
+      world = createWorld(size, { components });
       // Later, as from a worker
       const host = createHost(world, (message) => queueMicrotask(() => receive(message)));
       post = host.handle;
     }
-    setDrawContext(world, config, memory);
-    post({ type: "start", config, index, grid: memory, spawn });
-    return { world, grid: openGrid(memory, config), post };
+    setDrawContext(world, screen, unitsPerWorld(config));
+    post({ type: "start", config, index, screen: screen.progress.buffer, tank, spawn });
+    return { world, screen, post };
   });
 };
 
 /** Ticks every world has finished. */
 const finished = () => {
   let ticks = Infinity;
-  for (const { grid } of parts) ticks = Math.min(ticks, Math.floor(grid.progress[0] / (unitsPerWorld(config) + 1)));
+  for (const { screen } of parts) ticks = Math.min(ticks, Math.floor(screen.progress[0] / (unitsPerWorld(config) + 1)));
   return ticks;
 };
 
@@ -113,6 +151,7 @@ const begin = (tick: number) => {
   posted = tick;
   due = performance.now();
   shown = tick;
+  tickRate = 1000 / TICK_MS;
   const player = (parts[0].world as World)(Player, me) as Player;
   for (const camera of [local, agreed]) Object.assign(camera, { x: player.x, y: player.y, zoom: player.zoom });
   if (!joining) {
@@ -120,6 +159,10 @@ const begin = (tick: number) => {
     sent = tick;
   }
   for (const ticks of inputs) for (const key of ticks.keys()) if (key <= tick) ticks.delete(key);
+  water?.setGround(
+    parts.map(({ world }) => waterColumns(world)),
+    PLAYERS,
+  );
   ready = true;
   if (net?.isOpen) sendWorld();
   say(joining ? "Catching up" : "");
@@ -149,6 +192,9 @@ const advance = () => {
   return true;
 };
 
+/** The slowest world's time for a tick. */
+const slowest = () => Math.max(0, ...parts.map(({ screen }) => screen.progress[1]));
+
 const pump = () => {
   if (!ready) return;
   const now = performance.now();
@@ -165,7 +211,9 @@ const pump = () => {
       break;
     }
     waitingSince = 0;
-    due = Math.max(due + TICK_MS, now - 100);
+    // Half speed while the other player catches up, who may be no faster than this one
+    const pause = helping ? 2 * Math.max(TICK_MS, slowest()) : TICK_MS;
+    due = Math.max(due + pause, now - 100);
     giveCommands();
   }
   if (joining && activeFrom[me] === Infinity && !asked && other.size <= DELAY + 1) {
@@ -177,6 +225,8 @@ const pump = () => {
 // ---------------------------------------------------------------- the other player
 
 let asked = false;
+/** From sending the world until the other player has caught up. */
+let helping = false;
 let incoming: { sizes: number[]; tick: number; payload: Uint8Array; filled: number; total: number; received: number };
 let world = 0;
 let snapshots: ArrayBuffer[] = [];
@@ -196,6 +246,7 @@ const onSnapshot = async (index: number, payload: ArrayBuffer) => {
   if (snapshots.filter(Boolean).length < parts.length) return;
   const payloads = snapshots;
   snapshots = [];
+  helping = true;
   net?.send({ type: "hello", config, tick: snapshotTick, sizes: payloads.map(({ byteLength }) => byteLength) });
   for (const each of payloads) await net?.sendBulk(each);
 };
@@ -217,6 +268,7 @@ const onMessage = (message: Message) => {
   } else if (message.type === "caughtUp") {
     // Far enough ahead that nobody has run it yet. It arrives before the commands of any later tick.
     const tick = sent + 1 + DELAY;
+    helping = false;
     activeFrom[other] = tick;
     net!.send({ type: "activate", tick });
   } else if (message.type === "activate") {
@@ -259,6 +311,7 @@ const connectTo = (name: string) => {
     open: sendWorld,
     left() {
       activeFrom[1 - me] = Infinity;
+      helping = false;
       inputs[1 - me].clear();
       theirs.clear();
       if (!ready || joining) say("The other player left before the world arrived");
@@ -297,13 +350,16 @@ const onChecksum = (index: number, tick: number, value: number) => {
 // ---------------------------------------------------------------- input
 
 /** Where this player looks, drawn at once. The world gets there a few ticks later. */
-const local = { x: 0, y: 0, zoom: 3 };
+const local = { x: 0, y: 0, zoom: 0 };
 /** Where the commands so far have moved the camera. */
-const agreed = { x: 0, y: 0, zoom: 3 };
+const agreed = { x: 0, y: 0, zoom: 0 };
 let call: Command["call"] = null;
+/** Where the mouse pours water, on the screen. */
+let pouring: MouseEvent | null = null;
 const keys = new Set<string>();
 
 const nextCommand = (): Command => {
+  if (pouring) call = toMap(pouring);
   const limit = (value: number) => Math.max(-32768, Math.min(32767, Math.round(value)));
   const command: Command = {
     dx: limit(local.x - agreed.x),
@@ -323,23 +379,33 @@ const toMap = (event: MouseEvent): [number, number] => [
   local.y + (event.offsetY - canvas.clientHeight / 2) / scale,
 ];
 const moveTo = (x: number, y: number) => {
-  local.x = Math.max(0, Math.min(map, x));
-  local.y = Math.max(0, Math.min(map, y));
+  // The view stays on the map, or around it when it is larger
+  const keep = (value: number, pixels: number) => {
+    const half = Math.min(map, pixels / ZOOMS[local.zoom]) / 2;
+    return Math.max(half, Math.min(map - half, value));
+  };
+  local.x = keep(x, canvas.clientWidth);
+  local.y = keep(y, canvas.clientHeight);
 };
 
 let dragged = 0;
 canvas.addEventListener("pointerdown", (event) => {
   dragged = 0;
+  if (config.mode === "water" && event.button === 0) pouring = event;
   canvas.setPointerCapture(event.pointerId);
 });
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 canvas.addEventListener("pointermove", (event) => {
   if (!canvas.hasPointerCapture(event.pointerId)) return;
+  if (pouring) return void (pouring = event);
   dragged += Math.abs(event.movementX) + Math.abs(event.movementY);
   if (dragged > 4) moveTo(local.x - event.movementX / scale, local.y - event.movementY / scale);
 });
 canvas.addEventListener("pointerup", (event) => {
-  if (dragged <= 4) call = toMap(event);
+  if (config.mode === "units" && dragged <= 4) call = toMap(event);
+  pouring = null;
 });
+canvas.addEventListener("pointercancel", () => (pouring = null));
 canvas.addEventListener(
   "wheel",
   (event) => {
@@ -366,15 +432,19 @@ const steer = (elapsed: number, now: number) => {
   if (auto) {
     const turn = now / 9000 + me * 3;
     moveTo(map * (0.5 + 0.35 * Math.cos(turn)), map * (0.5 + 0.35 * Math.sin(turn * 1.3)));
-    if (Math.floor(now / 2000) !== Math.floor((now - elapsed) / 2000)) call = [local.x, local.y];
+    if (config.mode === "water" || Math.floor(now / 2000) !== Math.floor((now - elapsed) / 2000))
+      call = [local.x, local.y];
   }
-  if (dx || dy) moveTo(local.x + (dx * elapsed * 0.9) / scale, local.y + (dy * elapsed * 0.9) / scale);
+  moveTo(local.x + (dx * elapsed * 0.9) / scale, local.y + (dy * elapsed * 0.9) / scale);
 };
 
 // ---------------------------------------------------------------- drawing
 
 /** The moment on screen, in ticks: between the last two finished ones. */
 let shown = 0;
+/** Ticks per second lately, so that slow ticks are drawn as slow motion and not as steps. */
+let tickRate = 0;
+let drawn = 0;
 let last = performance.now();
 const intervals = new Float32Array(240);
 const costs = new Float32Array(240);
@@ -420,17 +490,25 @@ const draw = (now: number) => {
     steer(elapsed, now);
     scale += (ZOOMS[local.zoom] - scale) * Math.min(1, elapsed / 60);
     const done = finished();
-    shown = Math.max(done - 1, Math.min(done, shown + elapsed / TICK_MS));
-    setView({
-      left: local.x - width / 2 / scale,
-      right: local.x + width / 2 / scale,
-      top: local.y - height / 2 / scale,
-      bottom: local.y + height / 2 / scale,
-      time: shown,
-      names: scale > 1.8,
+    shown = Math.max(done - 1, Math.min(done, shown + (elapsed / 1000) * tickRate));
+    const around = (scale: number, margin: number) => ({
+      left: local.x - width / 2 / scale - margin,
+      top: local.y - height / 2 / scale - margin,
+      right: local.x + width / 2 / scale + margin,
+      bottom: local.y + height / 2 / scale + margin,
     });
+    const view = { ...around(scale, 0), time: shown, names: scale > 1.8 };
+    setView(view);
+    // What comes into view before the next tick has to be there already
+    const wide = Math.min(scale, ZOOMS[local.zoom]);
+    if (pictures) askPicture(pictures, map, around(wide, 80 / wide), wide * ratio);
+    else {
+      const { left, top, right, bottom } = around(wide, (Math.max(width, height) / wide) * 0.12 + 64);
+      for (const { screen } of parts) screen.view.set([left, top, right, bottom]);
+    }
     for (const { world } of parts) stepWorldDraw(world);
-    render(scale * ratio);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    drawn = render(view, scale * ratio);
     drawNames(width, height, ratio);
   }
   intervals[frames % 240] = elapsed;
@@ -441,26 +519,47 @@ const overview = minimap.getContext("2d")!;
 const cells = document.createElement("canvas");
 const COLORS = ["#6fd0ff", "#ffb45c"];
 
+/** How full of units the map is. */
+const paintUnits = (pixels: Uint8ClampedArray, side: number) => {
+  const usual = config.units / (side * side);
+  for (let cell = 0; cell < side * side; cell++) {
+    let count = 0;
+    for (const { screen } of parts) count += screen.cells[cell];
+    const light = Math.min(1, count / usual / 2.5);
+    pixels.set([18 + light * 190, 24 + light * 205, 32 + light * 215, 255], cell * 4);
+  }
+};
+
+/** Straight from the worlds, which the page can read at any time. */
+const paintWater = (pixels: Uint8ClampedArray, side: number) => {
+  const columns = parts.map(({ world }) => waterColumns(world));
+  for (let y = 0; y < side; y++) {
+    const { index, start } = placeOf(map, parts.length, Math.floor(((y + 0.5) * map) / side));
+    const { ground, depth } = columns[index];
+    for (let x = 0; x < side; x++) {
+      const eid = PLAYERS + start + Math.floor(((x + 0.5) * map) / side);
+      const deep = Math.min(1, depth[eid] / 14);
+      const high = Math.min(1, Math.max(0, ground[eid] / 16));
+      const color =
+        depth[eid] > 0.1
+          ? [70 - deep * 55, 140 - deep * 75, 170 - deep * 65]
+          : [95 + high * 45, 118 - high * 5, 62 + high * 40];
+      pixels.set([...color, 255], (y * side + x) * 4);
+    }
+  }
+};
+
 const drawMinimap = () => {
   if (!ready) return;
-  const { side } = parts[0].grid;
+  const side = pictures ? minimap.width / 2 : parts[0].screen.side;
   if (cells.width !== side) cells.width = cells.height = side;
   const context = cells.getContext("2d")!;
   const image = context.createImageData(side, side);
-  const usual = config.units / (side * side);
-  const halves = parts.map(({ grid }) => grid.starts[Atomics.load(grid.front, 0)]);
-  for (let cell = 0; cell < side * side; cell++) {
-    let count = 0;
-    for (const starts of halves) count += starts[cell + 1] - starts[cell];
-    const light = Math.min(1, count / usual / 2.5);
-    image.data[cell * 4] = 18 + light * 190;
-    image.data[cell * 4 + 1] = 24 + light * 205;
-    image.data[cell * 4 + 2] = 32 + light * 215;
-    image.data[cell * 4 + 3] = 255;
-  }
+  (pictures ? paintWater : paintUnits)(image.data, side);
   context.putImageData(image, 0, 0);
   const size = minimap.width;
-  overview.drawImage(cells, 0, 0, size, size);
+  const across = pictures ? size : (size * side * CELL) / map;
+  overview.drawImage(cells, 0, 0, across, across);
   for (let player = 0; player < PLAYERS; player++) {
     const state = (parts[0].world as World)(Player, player) as Player;
     if (player !== me && !state.active) continue;
@@ -496,12 +595,14 @@ const report = () => {
   const seconds = (now - before.at) / 1000;
   const bytes = net?.commandBytes ?? 0;
   const done = ready ? finished() : 0;
+  if (ready) tickRate = Math.max(1, Math.min(1000 / TICK_MS, (done - before.ticks) / seconds));
   const recent = costs.slice(0, Math.min(frames, 240)).sort();
   const stats = {
     status,
     player: me,
     units: config.units,
-    drawn: drawn.points,
+    mode: config.mode,
+    drawn,
     names: labels.length,
     someName: labels[0] && `${labels[0].name}: ${labels[0].order}`,
     fps: (frames - before.frames) / seconds,
@@ -509,7 +610,7 @@ const report = () => {
     worstInterval: Math.max(...intervals),
     ticksPerSecond: (done - before.ticks) / seconds,
     tick: done,
-    stepMs: Math.max(0, ...parts.map(({ grid }) => grid.progress[1])),
+    stepMs: slowest(),
     connected: !!net?.isOpen,
     playing: activeFrom.filter((from) => from <= posted + 1).length,
     commandBytesPerSecond: (bytes - before.bytes) / seconds,
@@ -545,7 +646,7 @@ const report = () => {
 
 // ---------------------------------------------------------------- controls
 
-for (const name of ["units", "worlds", "workers"] as const) {
+for (const name of ["mode", "units", "worlds", "workers"] as const) {
   const select = $<HTMLSelectElement>(`set-${name}`);
   const value = String(name === "workers" ? Number(config.workers) : config[name]);
   if (![...select.options].some((option) => option.value === value))
@@ -553,6 +654,8 @@ for (const name of ["units", "worlds", "workers"] as const) {
   select.value = value;
   select.addEventListener("change", () => {
     params.set(name, select.value);
+    // Each has its own usual number
+    if (name === "mode") params.delete("units");
     location.search = params.toString();
   });
 }

@@ -90,9 +90,9 @@ addComponent(world, Position, addEntity(world));
     to an object kept from an earlier step are not noticed.
 *   A frame drawn during a step can show some entities one step ahead of others. The simulation is not affected.
 
-`npm run example:stress` starts a map with millions of units on http://localhost:5847, and
-http://localhost:5847/two.html has two players on it, connected over WebRTC. They only exchange commands, and the
-whole world once when a player joins.
+`npm run example:stress` starts a map of water seen from above on http://localhost:5847, where each of its millions of
+cells is an entity. It can also simulate millions of units. http://localhost:5847/two.html has two players on the same
+map, connected over WebRTC. They only exchange commands, and the whole world once when a player joins.
 
 ## Managing Worlds
 

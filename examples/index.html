@@ -13,7 +13,7 @@
     <p id="status" role="status">Starting</p>
 
     <section id="readout" aria-label="Measurements">
-      <p class="lead"><b id="units">–</b> units updated every tick</p>
+      <p class="lead"><b id="units">–</b> <span id="kind">units</span> updated every tick</p>
       <p class="lead"><b id="drawn">–</b> of them drawn</p>
       <canvas id="graph" width="480" height="72" aria-label="Time between frames"></canvas>
       <dl>
@@ -36,11 +36,18 @@
           <dt>Round trip</dt>
           <dd id="ping">–</dd>
         </dl>
-        <button id="corrupt" type="button">Move one unit here only</button>
+        <button id="corrupt" type="button"></button>
       </div>
       <div class="settings">
         <label>
-          Units
+          Simulate
+          <select id="set-mode">
+            <option value="water">water</option>
+            <option value="units">units</option>
+          </select>
+        </label>
+        <label>
+          Amount
           <select id="set-units">
             <option value="500000">500,000</option>
             <option value="1000000">1 million</option>
@@ -72,7 +79,7 @@
     </section>
 
     <canvas id="minimap" width="440" height="440" aria-label="Whole map"></canvas>
-    <p id="help">Drag or WASD to move, wheel to zoom, click to call your units</p>
+    <p id="help"></p>
     <script type="module" src="./stress/main.ts"></script>
   </body>
 </html>
