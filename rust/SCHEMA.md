@@ -115,12 +115,44 @@ can expose the difference. Validation visits later siblings after an error,
 so the [original override object](../parity/fixtures/override-effects.json)
 can still receive nested defaults even when component membership stays clear.
 
-When an array field receives a typed array, the shallow copy starts processing
+When a field accepting an array receives a typed array, even as one option
+in a union, the shallow copy starts processing
 at the first store key. A previous projection can therefore project a second
 time or supply another typed array. A callback that adds a missing key to the
 original can affect a later key on the copy. The copy's existing keys win,
 including explicit undefined. Compare the [TypeScript probe](../parity/override-projection.mjs)
 and [native checks](crates/minecs/tests/overrides.rs).
+
+### Frozen and sealed inputs
+
+Use `Value::restrict_properties` on an ordinary property bag before passing it
+to a constructor. The restriction remains on every alias to the same object.
+
+| TypeScript | Rust argument | Default writes on the caller's bag |
+| --- | --- | --- |
+| `Object.preventExtensions(input)` | `PropertyIntegrity::NonExtensible` | Existing keys can change. No keys can be added. |
+| `Object.seal(input)` | `PropertyIntegrity::Sealed` | Existing keys can change. Keys cannot be added or removed. |
+| `Object.freeze(input)` | `PropertyIntegrity::Frozen` | Even an explicit `undefined` stays unchanged. |
+
+If validation needs a missing default and the bag rejects the write,
+`add_component` retries with a private shallow copy. The first pass can
+still fill later writable keys. A projection or typed array conversion
+can require copying before validation starts. Nested objects keep their
+identity and can receive nested defaults. See the [protected input replay](../parity/fixtures/protected-input.json).
+
+The [copy routine](crates/minecs/src/schema/overrides.rs) also models the
+effect of assigning an own `__proto__` property into a plain JS object.
+It materializes the visible data keys in the private copy for validation
+and assignment. The original graph and ordinary wire objects keep their
+own keys. See the [copied keys replay](../parity/fixtures/copied-keys.json).
+
+Use `Value::set` and `Value::delete` for checked property updates.
+Low-level `Object::write` grants raw node access. Deep clones and decoded
+objects have fresh, unrestricted data properties. Property restrictions
+apply only to plain property bags. JS class and accessor descriptors
+still need to be lowered by the caller.
+
+### Key representation
 
 Use `Value::object` with borrowed or owned strings. In low-level
 `Node::Object` entries a `PropertyName` stores short UTF-8 names inline

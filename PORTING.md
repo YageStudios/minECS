@@ -83,6 +83,14 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
   sparsely populated column, including partial pages and cleared slots.
 - [x] Exercise shuffled eight-field rows throughout the simulation, including
   defaults written before errors and numeric keys across column groups.
+- [x] Model frozen, sealed and non-extensible bags, including validation on
+  private shallow copies. Check shared children, array alternatives,
+  repeated projections and JS keys inherited on the temporary copy.
+- [x] Capture the first full list send separately from later patches and
+  verify narrow and wide binary64 delta entries through the highest id.
+  Preserve negative zero, a subnormal, infinity and a specific quiet NaN.
+- [x] Keep pending query exits and unmaterialized draw membership correct
+  with the same query definition in multiple worlds.
 - [x] Check receiver bytes before and after applying the four-million-entity
   delta in all four directions, including a reused Rust receiver.
 - [x] Repeat the [paired release benchmarks](rust/OPTIMIZATIONS.md) and
@@ -123,8 +131,9 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
   renderers and missing component errors on live ids.
 - [x] Re-run the complete matrix and recheck all 26 saved development
   failures individually, including the original negative-zero simulation.
-- [x] Recheck four more failures in the alias, input effect, property key and
-  property ordering traces after correcting validation and projection.
+- [x] Recheck six more failures in the alias, input effect, property key,
+  property order, protected input and copied key traces after fixing the
+  corresponding override behavior.
 - [x] Verify the distributable patch in both directions at `01dec01` and
   compare the applied tree with the committed files and executable bits.
 
@@ -206,9 +215,8 @@ git diff --exit-code -- parity/reference parity/reports/characterization.json ru
 
 ## Verification record
 
-Run locally on Linux x86-64, Node 26.15.1, rustc 1.97.0, validation revision
-`0931c37`. The runtime and generated bindings match the paired benchmark
-revision `5af11cd`. The baseline [test inventory](parity/reports/baseline.json)
+Run locally on Linux x86-64, Node 26.15.1, rustc 1.97.0, validation and
+benchmark revision `0fbd91a`. The baseline [test inventory](parity/reports/baseline.json)
 includes every expanded test name. The [suite map](parity/reports/test-map.md)
 records the corresponding native tests, benchmarks, fixtures and
 language-specific adaptations. Counts differ because many native tests
@@ -217,37 +225,59 @@ loop over modes, component kinds, capacities and seeds.
 | Check | Result |
 | --- | --- |
 | Clean npm install, build, TypeScript type check | Passed. The original 829 enabled cases passed again. The skipped stress case passed separately at 4,000,000 entities. |
-| Rust workspace | 262 passed in debug and 262 in release, including doc tests. All seven opt-in tests also passed in release. |
-| Coverage | TypeScript `src/` lines 97.14%. Rust LLVM lines 97.53% runtime, 94.29% generator, 91.50% replay adapter, 96.59% combined. CI checks the 80% floor for TypeScript and separately for each Rust crate. |
+| Rust workspace | 267 passed in debug and 267 in release, including doc tests. All seven opt-in tests also passed in release. |
+| Coverage | TypeScript `src/` lines 97.14%. Rust LLVM lines 97.50% runtime, 94.29% generator, 91.64% replay adapter, 96.59% combined. CI checks the 80% floor for TypeScript and separately for each Rust crate. |
 | Static checks | Rust formatting, Clippy with warnings denied, rustdoc with warnings denied, strict harness lint and type checking passed. See the original lint issue above. |
-| Handwritten and generated examples | Passed natively and as `wasm32-unknown-unknown` programs with zero host imports. Regeneration left the bindings unchanged. |
-| Fixtures | 45 checked-in traces with 1,470 operations. Tests compare the live TypeScript reference, captured output and Rust results. |
-| Default parity | 2,945 operations, 51 traces, 306 cross-loads each way. |
+| Handwritten and generated examples | Passed natively and as `wasm32-unknown-unknown` programs with zero host imports. Regeneration left the bindings unchanged. A separate Cargo project also ran the [build script and spawn example](rust/GENERATED.md#use-the-emitter-in-a-game). |
+| Fixtures | 47 checked-in traces with 1,531 operations. Tests compare the live TypeScript reference, captured output and Rust results. |
+| Wire regression packets | [23 TypeScript packets](rust/crates/minecs/tests/wire_golden.json), including eight narrow and wide patches for idle, repeated, cleared and restored values. |
+| Default parity | 3,016 operations, 53 traces, 313 cross-loads each way. |
 | Random replay and reproduction | 12,114 operations in 16 traces, 970 cross-loads each way. Seed 0 alone reproduced 750 operations and 73 cross-loads each way. |
 | Legacy migration | 31 operations, five cross-loads each way. Verified the tagged 0.2.4 producer, incremental packets, hash and rejection of v6 by the legacy reader. |
 | Stress exchange | Full 184,055,096 bytes, delta 71,994,204 bytes, restored 184,045,096 bytes, identical in all four directions. See [record](parity/reports/stress-exchange.txt). |
-| Extended replay | 88,914 operations, 119 traces, 5,487 cross-loads each way. Includes 64 random traces, eight three-world traces, 256 lockstep ticks and a 25,000-frame simulation. |
-| Per-action checks | 2,048 ticks, 42,201 operations, 8,438 cross-loads each way. Dynamic and generated paths, full snapshots, incremental sends and restored worlds compared after every action. |
+| Extended replay | 88,985 operations, 121 traces, 5,494 cross-loads each way. Includes 64 random traces, eight three-world traces, 256 lockstep ticks and a 25,000-frame simulation. |
+| Per-action checks | 2,048 ticks, 42,211 operations, 8,440 cross-loads each way. Dynamic and generated paths, full snapshots, incremental sends and restored worlds compared after every action. |
 | High-density dynamic storage | Sparse, dense, cleared and reused storage with 65,537 slots passed 34 observations and five transfers each way. |
 | Seeded lockstep suites | 500 seeds in both the TypeScript fuzz suite (8 cases) and Rust reference suite (30 cases including the fuzz tests). |
 | Long replay | Seed 2,112, 256 random traces, 16 three-world traces and 100,000 frames. Passed 540,413 operations and 32,938 cross-loads each way. |
-| Larger replay | Seed 2,368, 1,024 random traces, 32 three-world traces, 4,096 lockstep ticks and a 200,000-frame simulation. Passed 732,356 operations and 51,511 cross-loads each way. |
+| Larger replay | Seed 2,368, 1,024 random traces, 32 three-world traces, 4,096 lockstep ticks and a 200,000-frame simulation. Passed 732,366 operations and 51,513 cross-loads each way. |
 | Benchmarks | Nine samples after five warmups on each of nine workloads and scales. All 81 measured packet length and checksum comparisons passed on each build. Paired profiling used six pairs for 50,000 entities and eight for four million. |
 | Packaging | npm dry run retained both JS and declaration outputs and excluded native sources and test reports. |
 
-The patch and incremental Git bundle are alternative delivery formats.
-Both use base commit `01dec01fc56e2d57162de881b36288f13ec05bb7`.
-The patch applies the final tree. The bundle also retains the intermediate
-commits used in the [benchmark comparisons](BENCHMARKS.md).
-
 Reproduce the two long runs with the commands below. Each operation checks
 observable state. In the larger replay the lockstep portion alone checked
-83,941 operations with 16,786 cross-loads each way. The separate 200,000-frame
+83,951 operations with 16,788 cross-loads each way. The separate 200,000-frame
 simulation checks state at every step and exchanges periodic packets.
 
 ```sh
 node parity/run.mjs --extended --seed 2112 --random 256 --steps 1000 --multi-world 16 --frames 100000
 node parity/run.mjs --extended --seed 2368 --random 1024 --steps 250 --multi-world 32 --frames 200000 --lockstep 4096
+```
+
+## Applying the delivery
+
+Use one of the three artifacts. The full patch and the history bundle
+both use base commit `01dec01fc56e2d57162de881b36288f13ec05bb7`.
+On a clean checkout of that commit, with the artifacts in the parent
+directory, apply the full patch with these commands.
+
+```sh
+git apply --check ../minecs-rust.patch
+git apply ../minecs-rust.patch
+```
+
+For a checkout already at `f9f8f68981b855923ee191ff848301ebb816930a`,
+use `minecs-optimizations.patch` in both commands. It contains only the
+changes since that intermediate port.
+
+To retain the intermediate commits for the [paired profiles](rust/OPTIMIZATIONS.md),
+use the bundle in a clone containing the base history. This creates a
+local branch for the port.
+
+```sh
+git bundle verify ../minecs-rust.bundle
+git fetch ../minecs-rust.bundle refs/heads/main:refs/heads/minecs-native
+git switch minecs-native
 ```
 
 ## Integration boundaries

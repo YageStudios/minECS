@@ -130,6 +130,7 @@ A shape describes an ordered key list. Lists of 1 through 32 keys can receive nu
 [DeltaTracking.ts](../src/DeltaTracking.ts), [tracking.rs](crates/minecs/src/wire/tracking.rs) and [values.rs](crates/minecs/src/wire/values.rs) implement ordered candidate lists and per-consumer copies of last-sent data.
 
 - A scalar write, mutable view read or object read records the slot. Use `world.read` to obtain a mutable value in the same send interval as the edit. Mutating a previously retained alias after a send without another tracked access can bypass tracking, as in TypeScript. Reading raw storage bypasses the mark.
+- After the initial snapshot the first incremental send carries whole lists. Subsequent sends can use patches. An unchanged first delta can therefore be much larger than an unchanged later delta.
 - The first mark fixes the candidate's position in a batch. Every consumer receives batches since its prior send. If a consumer's pending list grows beyond capacity, it scans the complete column. Numeric checks distinguish both zeros and treat repeated NaNs as unchanged.
 - Each dynamic graph is compared both by bytes and by identity. Updating one holder follows other aliases, including aliases of objects just released. Equal copies can therefore start or stop sharing. A HELD lookup resolves only against unchanged slots, in the current column order.
 - Serializing a full snapshot forces each existing consumer's next packet to carry whole lists and resend its pending slots. This handles edits that return to their previous values after a new peer joined. Loading a snapshot requests a full comparison on the next send. A relay marks individual incoming v6 delta edits.
@@ -158,7 +159,18 @@ cargo test --locked --manifest-path rust/Cargo.toml -p minecs --doc wire::
 node parity/run.mjs
 ```
 
-The [live producer](crates/minecs/tests/wire_golden.mjs) records 15 payloads in [wire_golden.json](crates/minecs/tests/wire_golden.json). [golden.rs](crates/minecs/tests/wire/golden.rs) runs the same operations, compares every byte and consumes the TypeScript bytes. It also checks a sequence transition across 2³². The [shared operation harness](../parity/README.md) additionally injects each runtime's payloads into the other runtime and runs both same-language paths.
+The [live producer](crates/minecs/tests/wire_golden.mjs) records 23 payloads
+in [wire_golden.json](crates/minecs/tests/wire_golden.json).
+[golden.rs](crates/minecs/tests/wire/golden.rs) exercises the original
+captures and a sequence transition across 2³².
+[numbers.rs](crates/minecs/tests/wire/numbers.rs) compares the eight
+additional patches for sparse binary64 values in 65,535 and 65,537 slots.
+They exercise both index widths with negative zero, the smallest subnormal,
+negative infinity and a specific quiet NaN. The producer assigns the NaN
+directly from a DataView value. Passing it through a JS number array can
+change its bits before the component setter sees it. The
+[shared operation harness](../parity/README.md) additionally injects each
+runtime's payloads into the other runtime and runs both same-language paths.
 
 The following regressions came from replay and manual boundary probes.
 

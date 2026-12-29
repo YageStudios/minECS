@@ -99,6 +99,10 @@ edge cases when upgrading either runtime.
   the outer object while retaining shared nested mutations. Explicit
   [property writes](parity/fixtures/override-order.json) and implicit
   defaults can touch different columns before a throwing array assignment.
+- [Frozen and sealed bags](rust/SCHEMA.md#frozen-and-sealed-inputs) deny
+  additions. Sealing permits a default to overwrite an existing undefined
+  property. Freezing also blocks that write. The validated private copy
+  keeps aliases to children in either case.
 - [Full packets](parity/fixtures/dynamic-page-order.json) visit dynamic slots
   by entity id below the cursor, including residuals. Later resyncs must send
   explicit clears. The [non-index property at 4,294,967,295](parity/fixtures/dynamic-array-property.json)

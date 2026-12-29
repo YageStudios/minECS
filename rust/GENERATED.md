@@ -137,6 +137,7 @@ row. Use `add_value` when the source omits properties.
 | Complete numeric property bag | `add_value` uses the same constructor for a live entity with a registered, absent component when reset is enabled. It checks the exact key set and numeric values, independent of input order. |
 | Invalid entity, unregistered store or duplicate addition | `add_value` delegates to `add_component` before inspecting the bag. This preserves the exception, late registration or no-op even when the input is already mutably borrowed. |
 | Missing, extra, null, undefined or incompatible value | Pass the original bag to `World::add_component`. This preserves validation errors and any defaults written into the caller's object. |
+| Frozen, sealed or non-extensible inputs | Apply [the bag restriction](SCHEMA.md#frozen-and-sealed-inputs) before calling `add_value`. Complete numeric inputs need no writes to the bag. Partial inputs follow ordinary property and default rules. |
 | Mixed fields, reserved keys, an unbound requirement or a tag | Use the general path for validation and assignment. |
 | `reset = false` | `add_value` preserves the flag, including untouched columns in a reused slot. |
 
