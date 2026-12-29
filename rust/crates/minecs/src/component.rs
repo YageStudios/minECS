@@ -50,7 +50,7 @@ impl Accessor {
         let field = world
             .schema(self.component)
             .field_index(name)
-            .ok_or("minECS - unknown component field")?;
+            .ok_or_else(|| format!("Cannot add property {name}, object is not extensible"))?;
         self.write(world, field, value)
     }
 }

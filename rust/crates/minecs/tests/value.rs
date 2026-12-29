@@ -285,3 +285,24 @@ fn fast_equal_matches_each_map_and_set_entry_once() {
     assert!(!a.deep_equal(&b));
     assert!(set(vec![a]).deep_equal(&set(vec![b])));
 }
+
+#[test]
+fn string_properties_address_utf16_units_including_unpaired_surrogates() {
+    let value: Value = "A🚀B".into();
+    assert_eq!(value.get("length"), Some(4.into()));
+    assert_eq!(value.get("01"), None);
+    assert_eq!(value.get("1"), Some(Value::Wtf16(vec![0xd83d])));
+    let trail = value.get("2").unwrap();
+    assert_eq!(trail, Value::Wtf16(vec![0xde80]));
+    assert_eq!(trail.get("0"), Some(trail.clone()));
+    assert_eq!(value.get("3"), Some("B".into()));
+    assert_eq!(value.get("4"), None);
+    assert_eq!(
+        value.set("2", "C".into()).unwrap_err(),
+        "Cannot assign to read only property '2' of string 'A🚀B'"
+    );
+    assert_eq!(
+        value.set("4", "C".into()).unwrap_err(),
+        "Cannot create property '4' on string 'A🚀B'"
+    );
+}

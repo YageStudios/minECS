@@ -95,6 +95,8 @@ The array, nested schema and map decorators overwrite an earlier type declaratio
 
 `Store::from_layout` models the internal TypeScript `createStore` API. Supply a property object with raw keys such as `i16`, `eid` or `["f32", 3]`. Resolve nested paths using `raw_layout().unwrap().index(&["child", "x"])`. The private `eid` key is a physical `u32`. `zero_like` constructs same-width shadows. Rust owns the buffers and frees them on drop. Low-level growth reproduces two reference quirks. Fixed columns of the same key can shift when the old shared buffer is sliced at new offsets. Growing a nested raw layout sets the requested capacity before returning an error. Ordinary worlds have fixed capacity.
 
+Out-of-range accessor reads of typed fields return undefined, or false for a boolean. Scalar writes to those slots have no effect. Fixed-array writes fail on the missing view. Dynamic fields are ordinary JavaScript arrays. Rust keeps writes beyond the last slot in a sparse list to avoid allocating up to an arbitrary id. These writes never create an entity. Only declared fields can be assigned through `write_named`. String indexing through `Value::get` returns a single UTF-16 code unit. See [accessor errors](../parity/fixtures/accessor-errors.json).
+
 ## JS values and wire compatibility
 
 Use `Value::object` for JS key order. `get` returns `None` for a missing property. A present `Value::Undefined`, `Value::Null` and a sparse array's `Value::Hole` remain distinct. `Value::same` follows `Object.is`, including the two signs of zero and NaN. `Value::from_utf16` retains unpaired code units in `Wtf16`. Object keys and schema names require valid Rust strings.

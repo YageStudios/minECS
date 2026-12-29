@@ -1,4 +1,5 @@
-use super::{shared::SharedPaths, text::js_number};
+use super::shared::SharedPaths;
+use crate::value::js_number;
 use crate::{Node, Object, Query, Result, SparseSet, Value, World};
 use std::collections::{BTreeMap, HashMap};
 

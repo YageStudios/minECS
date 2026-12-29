@@ -321,3 +321,31 @@ fn shadow_and_array_overrides_preserve_aliases_and_boundaries() {
     assert_eq!(flag.number(0), 2.0);
     assert_eq!(flag.read_live(0), true.into());
 }
+
+#[test]
+fn out_of_range_accessors_keep_dynamic_values_without_expanding_typed_storage() -> minecs::Result<()>
+{
+    let mut dynamic = Column::new(&FieldType::Object, 1)?;
+    let mut scalar = Column::new(&FieldType::Number, 1)?;
+    let mut fixed = Column::new(&FieldType::Fixed(Box::new(FieldType::Int16), 3), 1)?;
+    for eid in [1, u32::MAX - 1] {
+        let array: Value = Node::Typed(TypedArray::U8(vec![3, 4])).into();
+        dynamic.write(eid, &array)?;
+        dynamic.write(eid, &Value::array([9.into()]))?;
+        assert_eq!(array.get("0"), Some(9.into()));
+        assert_eq!(dynamic.read(eid), array);
+        scalar.write(eid, &4.into())?;
+        assert_eq!(scalar.read(eid), Value::Undefined);
+        assert_eq!(
+            fixed.write(eid, &array).unwrap_err(),
+            "Cannot read properties of undefined (reading 'set')"
+        );
+    }
+    assert_eq!(dynamic.capacity(), 1);
+    dynamic.reset_for(1);
+    assert_eq!(dynamic.read(1), Value::Undefined);
+    assert_eq!(dynamic.read(u32::MAX - 1).get("1"), Some(4.into()));
+    dynamic.reset();
+    assert_eq!(dynamic.read(u32::MAX - 1), Value::Undefined);
+    Ok(())
+}

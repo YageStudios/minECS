@@ -101,3 +101,50 @@ impl Value {
         }
     }
 }
+
+/// Use the shortest round-tripping digits, then apply ECMAScript's decimal
+/// placement rules. State hashes depend on the exact bytes, including '+'
+/// on positive exponents and the absence of '.0' on integral values.
+pub(crate) fn js_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value < 0.0 {
+        return format!("-{}", js_number(-value));
+    }
+    if value.is_infinite() {
+        return "Infinity".into();
+    }
+    if value.fract() == 0.0 && value <= 9_007_199_254_740_991.0 {
+        return (value as u64).to_string();
+    }
+    let repr = serde_json::Number::from_f64(value).unwrap().to_string();
+    let (mantissa, exponent) = repr
+        .split_once('e')
+        .map_or((repr.as_str(), 0), |(m, e)| (m, e.parse::<i32>().unwrap()));
+    let mut point = mantissa.find('.').unwrap_or(mantissa.len()) as i32 + exponent;
+    let digits = mantissa.replace('.', "");
+    let significant = digits.trim_start_matches('0');
+    point -= (digits.len() - significant.len()) as i32;
+    let significant = significant.trim_end_matches('0');
+    if !(-5..=21).contains(&point) {
+        let mut scientific = significant.to_owned();
+        if scientific.len() > 1 {
+            scientific.insert(1, '.');
+        }
+        return format!("{scientific}e{:+}", point - 1);
+    }
+    if point <= 0 {
+        return format!("0.{}{significant}", "0".repeat((-point) as usize));
+    }
+    let mut decimal = significant.to_owned();
+    if (point as usize) < decimal.len() {
+        decimal.insert(point as usize, '.');
+    } else {
+        decimal.push_str(&"0".repeat(point as usize - decimal.len()));
+    }
+    decimal
+}

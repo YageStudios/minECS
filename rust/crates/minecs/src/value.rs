@@ -6,7 +6,7 @@ mod json;
 mod number;
 
 pub use graph::{Node, Object, ObjectMut};
-pub(crate) use number::UNDEFINED_NUMBER;
+pub(crate) use number::{UNDEFINED_NUMBER, js_number};
 pub use number::{to_int32, to_uint32};
 
 use crate::Result;
@@ -91,8 +91,11 @@ impl Value {
     /// Nothing is installed in the prototype chain. For example, "__proto__"
     /// is an ordinary data property here and on the wire.
     pub fn get(&self, key: &str) -> Option<Value> {
-        let Self::Object(object) = self else {
-            return None;
+        let object = match self {
+            Self::Object(object) => object,
+            Self::String(s) => return string_property(s.encode_utf16(), key),
+            Self::Wtf16(s) => return string_property(s.iter().copied(), key),
+            _ => return None,
         };
         match &*object.read() {
             Node::Object(entries) => entries
@@ -124,13 +127,38 @@ impl Value {
     /// Set a property through any alias. Typed array out-of-range writes are
     /// ignored, ordinary arrays can grow and acquire holes.
     pub fn set(&self, key: &str, value: Value) -> Result<()> {
-        let Self::Object(object) = self else {
-            return Err("minECS - cannot set a property of a primitive".into());
+        let object = match self {
+            Self::Object(object) => object,
+            Self::Null => return Err(format!("Cannot set properties of null (setting '{key}')")),
+            Self::Undefined | Self::Hole => {
+                return Err(format!(
+                    "Cannot set properties of undefined (setting '{key}')"
+                ));
+            }
+            Self::String(s) => return Err(string_write_error(s, key)),
+            Self::Wtf16(s) => return Err(string_write_error(&String::from_utf16_lossy(s), key)),
+            Self::Number(n) => {
+                return Err(format!(
+                    "Cannot create property '{key}' on number '{}'",
+                    js_number(*n)
+                ));
+            }
+            Self::Bool(b) => {
+                return Err(format!("Cannot create property '{key}' on boolean '{b}'"));
+            }
+            Self::BigInt(n) => {
+                return Err(format!("Cannot create property '{key}' on bigint '{n}'"));
+            }
         };
         let index = index_key(key);
         // Coercion can read this same object through a nested reference.
         // Finish it before borrowing the destination exclusively.
         let numeric = match &*object.read() {
+            Node::Typed(_) if key == "length" => {
+                return Err(
+                    "Cannot set property length of [object Object] which has only a getter".into(),
+                );
+            }
             Node::Typed(items) => !items.kind().is_bigint(),
             Node::Array(_) => key == "length",
             _ => false,
@@ -317,6 +345,24 @@ fn unordered_equal(a: usize, b: usize, equal: impl Fn(usize, usize) -> bool) -> 
         used[j] = true;
     }
     true
+}
+
+// JS string indices address UTF-16 code units, including individual surrogates.
+fn string_property(mut units: impl Iterator<Item = u16>, key: &str) -> Option<Value> {
+    if key == "length" {
+        return Some(Value::Number(units.count() as f64));
+    }
+    units
+        .nth(index_key(key)?)
+        .map(|unit| Value::from_utf16(vec![unit]))
+}
+
+fn string_write_error(value: &str, key: &str) -> String {
+    if key == "length" || index_key(key).is_some_and(|i| value.encode_utf16().nth(i).is_some()) {
+        format!("Cannot assign to read only property '{key}' of string '{value}'")
+    } else {
+        format!("Cannot create property '{key}' on string '{value}'")
+    }
 }
 
 fn grow_array(items: &mut Vec<Value>, length: usize) -> Result<()> {
