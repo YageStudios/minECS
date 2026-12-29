@@ -58,7 +58,13 @@ For JS arithmetic on narrow fields, use `World::number` and `set_number` with `f
 | Numeric TypeScript enum | `Enum(Vec<(String, f64)>)` | Dynamic numeric member. `string_to_enum` also handles numeric reverse keys. |
 | `@defaultValue`, `@required`, `@nullable` | `.default_value(v)`, `.required()`, `.nullable()` or `.nullable_before_type()` | Preserve decorator order as described below. `Any` describes an unconstrained property. `.or_type(t)` merges alternatives. |
 
-Construct fields using `Field::new`, which removes one leading underscore. Use `add_field` to extend or override a cloned descriptor. `declared_fields()` supplies property order for validation and nested defaults. `fields` and `field_index()` supply physical addresses, with typed columns first and dynamic columns second. Canonical integer property names sort first within each group in ascending order. `json_schema()` exposes logical validation metadata. To resolve actual column widths use `FieldType::numeric()` and `Column::length()`.
+Pass the original property name to `Field::new`. Use `add_field` to extend or override a cloned descriptor. `declared_fields()` supplies property order for validation and nested defaults. `fields` and `field_index()` supply physical addresses, with typed columns first and dynamic columns second. Canonical integer property names sort first within each group in ascending order. `json_schema()` exposes logical validation metadata. To resolve actual column widths use `FieldType::numeric()` and `Column::length()`.
+
+## Leading underscores
+
+`@type` and `@defaultValue` strip one leading underscore. `@required` and `@nullable` retain the original key. For example, `Field::new("_z", FieldType::String).required().nullable_before_type()` creates two properties. The optional `z` accepts strings and the required `_z` accepts only null. If `@nullable` is absent, the required literal key has no declaration, so validation fails even when the caller supplies `z`. A second declaration named `__z` can supply the missing type for `_z`.
+
+`FieldType::Null` represents a literal property created solely by `@nullable`. Generated code should use the original field and decorator builders so the descriptor can determine both property positions. Required keys retain decorator insertion order independently of physical columns. The [hidden-key fixture](../parity/fixtures/hidden-keys.json) covers these cases, nested defaults and the JSON restore error when a component rejects an empty input.
 
 ## Nullable decorator order
 

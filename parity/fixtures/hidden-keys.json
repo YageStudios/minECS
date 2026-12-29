@@ -1,0 +1,36 @@
+[
+  {"op":"registerComponent","name":"Unbound","fields":{"_name":{"type":"string","required":true}}},
+  {"op":"registerComponent","name":"Hidden","fields":{
+    "_a":{"type":"string","nullable":true},
+    "_b":{"type":"string","nullable":"aboveType"},
+    "_c":{"type":"string","default":"d","nullable":true},
+    "_d":{"type":"string","nullable":true,"required":true},
+    "_n":{"type":"number","nullable":true},
+    "_fixed":{"type":["int8",2],"nullable":true},
+    "child":{"type":{"nested":{"_z":{"type":"number","default":5,"required":true,"nullable":true}}}}
+  }},
+  {"op":"registerComponent","name":"Collision","fields":{
+    "_v":{"type":"string","required":true,"nullable":true},
+    "__v":{"type":"number","default":1}
+  }},
+  {"op":"createWorld","size":4},
+  {"op":"addEntity","as":"a"},
+  {"op":"addComponent","component":"Unbound","entity":"a","data":{"name":"v"}},
+  {"op":"addComponent","component":"Unbound","entity":"a","data":{"name":"v","_name":"v"}},
+  {"op":"addComponent","component":"Hidden","entity":"a","data":{"d":"v"}},
+  {"op":"addComponent","component":"Hidden","entity":"a","data":{"_d":null,"a":null}},
+  {"op":"addComponent","component":"Hidden","entity":"a","data":{"_d":null,"_a":"v"}},
+  {"op":"addComponent","component":"Hidden","entity":"a","data":{"_d":null,"child":{"z":7}}},
+  {"op":"addComponent","component":"Hidden","entity":"a","data":{
+    "_a":null,"a":"a","_b":null,"b":"b","_c":null,"_d":null,
+    "n":7,"_n":null,"fixed":[1,-2],"_fixed":null,"child":{"_z":null}
+  }},
+  {"op":"addComponent","component":"Collision","entity":"a","data":{"_v":null,"v":"v"}},
+  {"op":"addEntity","as":"b"},
+  {"op":"addComponent","component":"Collision","entity":"b"},
+  {"op":"snapshot"},
+  {"op":"serializeWorld","as":"object","mode":"json"},
+  {"op":"deserializeWorld","from":"object","world":"json"},
+  {"op":"serializeWorld","as":"bytes","mode":"binary"},
+  {"op":"deserializeWorld","from":"bytes","world":"binary"}
+]

@@ -38,12 +38,8 @@ impl Schema {
 
     fn object_metadata(&self) -> Json {
         let mut properties = Map::new();
-        let mut required = Vec::new();
         for field in self.declared_fields() {
             let mut property = field.kind.metadata();
-            if field.required {
-                required.push(&field.name);
-            }
             if let Some(default) = &field.default {
                 property["default"] = default.to_json();
             }
@@ -60,7 +56,7 @@ impl Schema {
                         }
                     }
                     let at = if field.nullable_applied_first {
-                        usize::from(default.is_some())
+                        usize::from(default.is_some() && !field.null_before_default)
                     } else {
                         types.len()
                     };
@@ -73,6 +69,6 @@ impl Schema {
         if self.is_component {
             properties.insert("type".into(), json!({"type":"string"}));
         }
-        json!({"type":"object","additionalProperties":false,"properties":properties,"required":required})
+        json!({"type":"object","additionalProperties":false,"properties":properties,"required":self.required_keys})
     }
 }

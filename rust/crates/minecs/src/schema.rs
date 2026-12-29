@@ -11,6 +11,8 @@ use crate::{NumericType, Value, value::index_key};
 pub enum FieldType {
     /// Unconstrained dynamic property without a specific primitive decorator.
     Any,
+    /// A literal property contributed by @nullable alone. Its name is unmodified.
+    Null,
     /// JavaScript number stored as IEEE 754 binary64.
     Number,
     /// Unsigned byte storage with a boolean accessor.
@@ -118,6 +120,7 @@ impl FieldType {
     pub fn schema_type(&self) -> &'static str {
         match self {
             Self::Any => "any",
+            Self::Null => "null",
             Self::String => "string",
             Self::Boolean => "boolean",
             Self::Object | Self::Nested(_) | Self::Map(_) => "object",
@@ -145,13 +148,18 @@ pub struct Field {
     pub nullable_applied_first: bool,
     /// Additional accepted logical types, without changing the column layout.
     pub secondary: Vec<FieldType>,
+    // The raw @required and @nullable keys can differ from the @type key.
+    source_underscore: bool,
+    literal_required: bool,
+    null_before_default: bool,
 }
 
 impl Field {
     /// @type and @defaultValue strip one leading underscore.
     pub fn new(name: impl Into<String>, kind: FieldType) -> Self {
         let mut name = name.into();
-        if name.starts_with('_') {
+        let source_underscore = name.starts_with('_') && kind != FieldType::Null;
+        if source_underscore {
             name.remove(0);
         }
         Self {
@@ -162,6 +170,9 @@ impl Field {
             nullable: false,
             nullable_applied_first: false,
             secondary: Vec::new(),
+            source_underscore,
+            literal_required: false,
+            null_before_default: false,
         }
     }
 
@@ -201,9 +212,10 @@ impl Field {
         self
     }
 
-    /// Reject missing values unless a default supplies one.
+    /// Apply @required to the original property name, including any underscore.
     pub fn required(mut self) -> Self {
         self.required = true;
+        self.literal_required = self.source_underscore;
         self
     }
 
@@ -239,6 +251,10 @@ pub struct Schema {
     /// Column order, with typed fields before dynamic values. Modify via `add_field`.
     pub fields: Vec<Field>,
     declaration_order: Vec<usize>,
+    // AJV's required list is independent of properties and keeps decorator
+    // insertion order, even for integer names and keys with no matching field.
+    required_keys: Vec<String>,
+    unbound_requirements: usize,
 }
 
 impl Schema {
@@ -250,6 +266,8 @@ impl Schema {
             is_component: true,
             fields: Vec::new(),
             declaration_order: Vec::new(),
+            required_keys: Vec::new(),
+            unbound_requirements: 0,
         }
     }
 
@@ -272,8 +290,70 @@ impl Schema {
     }
 
     /// Add or replace a field while maintaining declaration and physical column indices.
-    pub fn add_field(&mut self, field: Field) {
-        let position = self.field_index(&field.name).map(|old| {
+    pub fn add_field(&mut self, mut field: Field) {
+        if field.default.is_some() || (field.required && !field.literal_required) {
+            self.require_key(&field.name);
+        }
+        if field.source_underscore {
+            let literal = format!("_{}", field.name);
+            if field.literal_required {
+                self.require_key(&literal);
+            }
+            field.literal_required = false;
+            field.source_underscore = false;
+            if field.nullable || field.nullable_applied_first {
+                // @defaultValue has already declared the stripped key if present.
+                let first = field.nullable_applied_first && field.default.is_none();
+                field.nullable = false;
+                field.nullable_applied_first = false;
+                let null = Field::new(literal, FieldType::Null);
+                let (a, b) = if first { (null, field) } else { (field, null) };
+                self.insert_property(a);
+                self.insert_property(b);
+                return;
+            }
+        }
+        self.insert_property(field);
+    }
+
+    fn require_key(&mut self, name: &str) {
+        if self.required_keys.iter().any(|key| key == name) {
+            return;
+        }
+        self.required_keys.push(name.to_owned());
+        if let Some(i) = self.field_index(name) {
+            self.fields[i].required = true;
+        } else {
+            self.unbound_requirements += 1;
+        }
+    }
+
+    fn insert_property(&mut self, mut field: Field) {
+        field.required = self.required_keys.contains(&field.name);
+        let previous = self.field_index(&field.name);
+        if let Some(i) = previous {
+            // Two different source properties such as _v and __v may apply
+            // @nullable and @type, respectively, to the same literal key.
+            let old = &mut self.fields[i];
+            if field.kind == FieldType::Null {
+                if old.kind != FieldType::Null {
+                    old.nullable = true;
+                    old.nullable_applied_first = false;
+                }
+                return;
+            }
+            if old.kind == FieldType::Null {
+                field = field.nullable_before_type();
+                field.null_before_default = true;
+            }
+            if field.kind.numeric().is_some() == old.kind.numeric().is_some() {
+                *old = field;
+                return;
+            }
+        } else if field.required {
+            self.unbound_requirements -= 1;
+        }
+        let position = previous.map(|old| {
             self.fields.remove(old);
             let at = self
                 .declaration_order

@@ -5,6 +5,7 @@ impl FieldType {
     fn accepts(&self, value: &Value) -> bool {
         match self {
             Self::Any => true,
+            Self::Null => matches!(value, Value::Null),
             Self::String => matches!(value, Value::String(_) | Value::Wtf16(_)),
             Self::Boolean => matches!(value, Value::Bool(_)),
             Self::Enum(variants) => variants.iter().any(|(_, n)| *value == Value::Number(*n)),
@@ -78,7 +79,8 @@ impl Schema {
         let Node::Object(entries) = &*object.read() else {
             return false;
         };
-        entries.len() == self.fields.len()
+        self.unbound_requirements == 0
+            && entries.len() == self.fields.len()
             && entries
                 .iter()
                 .zip(&self.fields)
@@ -116,7 +118,10 @@ impl Schema {
             }
         }
 
-        let mut error = None;
+        // A literal @required key without a matching property cannot be
+        // supplied, because the schema also rejects additional properties.
+        let mut error = (self.unbound_requirements > 0)
+            .then(|| "required key has no declared property".to_owned());
         // Check every key even if one fails, since nested defaults may still
         // change the caller's object under Ajv's allErrors setting.
         for field in self.declared_fields() {

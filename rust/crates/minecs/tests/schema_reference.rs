@@ -296,3 +296,70 @@ fn decorator_order_controls_nullable_type_and_validation() {
         assert_eq!(json!(observed), expected["nullable"][name], "{name}");
     }
 }
+
+#[test]
+fn underscore_decorators_keep_literal_keys_and_required_order() {
+    let mut cases = Vec::new();
+    for order in ["absent", "before", "after"] {
+        for required in [false, true] {
+            for has_default in [false, true] {
+                let mut field = Field::new("_z", FieldType::String);
+                if has_default {
+                    field = field.default_value("d");
+                }
+                if required {
+                    field = field.required();
+                }
+                field = match order {
+                    "before" => field.nullable_before_type(),
+                    "after" => field.nullable(),
+                    _ => field,
+                };
+                cases.push(Schema::new("Probe").field(field));
+            }
+        }
+    }
+    for literal_first in [true, false] {
+        for kind in [
+            FieldType::Number,
+            FieldType::Array(Box::new(FieldType::Number)),
+        ] {
+            let literal = Field::new("_z", FieldType::String)
+                .required()
+                .nullable_before_type();
+            let typed = Field::new("__z", kind).default_value(1);
+            let schema = Schema::new("Probe");
+            cases.push(if literal_first {
+                schema.field(literal).field(typed)
+            } else {
+                schema.field(typed).field(literal)
+            });
+        }
+    }
+    let expected = reference();
+    assert_eq!(cases.len(), expected["hidden"].as_array().unwrap().len());
+    for (i, schema) in cases.into_iter().enumerate() {
+        let columns = schema.fields.iter().map(|f| &f.name).collect::<Vec<_>>();
+        let metadata = schema.json_schema();
+        let properties = &metadata["properties"];
+        let names = properties.as_object().unwrap().keys().collect::<Vec<_>>();
+        let valid = [
+            json!({}),
+            json!({"z": "v"}),
+            json!({"_z": null}),
+            json!({"z": null}),
+            json!({"z":"v", "_z":null}),
+            json!({"_z":1}),
+            json!({"_z":[1]}),
+        ]
+        .map(|input| schema.validate(&Value::from_json(&input)).is_ok());
+        let observed = json!([
+            columns,
+            names,
+            properties["_z"]["type"],
+            metadata["required"],
+            valid
+        ]);
+        assert_eq!(observed, expected["hidden"][i], "probe {i}");
+    }
+}

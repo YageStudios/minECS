@@ -173,6 +173,50 @@ for (const [name, [kind, value]] of Object.entries(nullableTypes)) {
   result.nullable[name] = observed;
 }
 
+// Only @type and @defaultValue remove a leading underscore. A second
+// declaration can contribute a type to the key left behind by @nullable.
+const hidden = [];
+for (const order of ["absent", "before", "after"]) {
+  for (const required of [false, true]) {
+    for (const hasDefault of [false, true]) {
+      class Probe extends defs.Schema {}
+      if (hasDefault) defs.defaultValue("d")(Probe.prototype, "_z");
+      if (required) defs.required()(Probe.prototype, "_z");
+      if (order === "before") defs.nullable()(Probe.prototype, "_z");
+      defs.type("string")(Probe.prototype, "_z");
+      if (order === "after") defs.nullable()(Probe.prototype, "_z");
+      defs.Component("Hidden" + hidden.length)(Probe);
+      hidden.push(Probe);
+    }
+  }
+}
+for (const literalFirst of [true, false]) {
+  for (const kind of ["number", ["number"]]) {
+    class Probe extends defs.Schema {}
+    const literal = () => {
+      defs.required()(Probe.prototype, "_z");
+      defs.nullable()(Probe.prototype, "_z");
+      defs.type("string")(Probe.prototype, "_z");
+    };
+    if (literalFirst) literal();
+    defs.defaultValue(1)(Probe.prototype, "__z");
+    defs.type(kind)(Probe.prototype, "__z");
+    if (!literalFirst) literal();
+    defs.Component("Hidden" + hidden.length)(Probe);
+    hidden.push(Probe);
+  }
+}
+const hiddenWorld = defs.createWorld(4);
+result.hidden = hidden.map((Probe) => [
+  Object.keys(hiddenWorld(Probe).store),
+  Object.keys(Probe.schema.properties),
+  Probe.schema.properties._z?.type ?? null,
+  Probe.schema.required,
+  [{}, { z: "v" }, { _z: null }, { z: null }, { z: "v", _z: null }, { _z: 1 }, { _z: [1] }].map((input) =>
+    Probe.validate(input),
+  ),
+]);
+
 const pair = { second: -0, 1: "first", ["__proto__"]: true };
 const graph = [
   pair,

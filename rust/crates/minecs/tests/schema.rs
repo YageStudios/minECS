@@ -1,3 +1,4 @@
+//! Component descriptors, field metadata, generated handles and validation.
 use minecs::{
     ComponentHandle, Field, FieldType, Node, NumericType, Registry, Schema, Store, TypedArray,
     Value, enum_to_string, is_query, string_to_enum,
@@ -180,6 +181,33 @@ fn declaration_order_is_independent_of_column_order() {
     );
     assert_eq!(parent.json_schema()["properties"]["y"]["type"], "boolean");
     assert_eq!(child.json_schema()["properties"]["y"]["type"], "string");
+}
+
+#[test]
+fn required_keys_bind_across_declarations_in_decorator_order() {
+    let mut schema = Schema::new("Probe");
+    for key in ["x", "5", "1", "_v", "_w"] {
+        schema.add_field(Field::new(key, FieldType::String).required());
+    }
+    let complete = data(json!({"x":"a","5":"b","1":"c","_v":1,"_w":2}));
+    schema.add_field(Field::new("__w", FieldType::Number));
+    assert!(schema.validate(&complete).is_err());
+    schema.add_field(Field::new("__v", FieldType::Number));
+    schema.validate(&complete).unwrap();
+    assert!(
+        schema
+            .validate(&data(json!({"x":"a","5":"b","1":"c","_v":1})))
+            .is_err()
+    );
+    let metadata = schema.json_schema();
+    assert_eq!(metadata["required"], json!(["x", "5", "1", "_v", "_w"]));
+    assert_eq!(
+        schema
+            .declared_fields()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "5", "x", "v", "w", "_w", "_v"]
+    );
 }
 
 #[test]
