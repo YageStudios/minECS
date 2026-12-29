@@ -263,12 +263,21 @@ impl Column {
         Ok(())
     }
 
+    #[inline]
+    fn row_start(&self, eid: u32) -> usize {
+        if self.length == 1 {
+            eid as usize
+        } else {
+            (eid as usize).saturating_mul(self.length)
+        }
+    }
+
     /// Numeric fast paths require a typed column and a valid entity slot.
     #[inline]
     pub fn number(&self, eid: u32) -> f64 {
         // Keep the common scalar loads inline even when the fallback
         // handles recursively shared views and integer conversions.
-        let i = (eid as usize).saturating_mul(self.length);
+        let i = self.row_start(eid);
         match &self.data {
             Data::Typed(TypedArray::F64(values)) => {
                 values.get(i).copied().unwrap_or(UNDEFINED_NUMBER)
@@ -284,7 +293,7 @@ impl Column {
     /// Store the first numeric element of an allocated slot, applying JS width conversion.
     #[inline]
     pub fn set_number(&mut self, eid: u32, value: f64) {
-        let i = (eid as usize).saturating_mul(self.length);
+        let i = self.row_start(eid);
         match &mut self.data {
             Data::Typed(TypedArray::F64(values)) => {
                 if let Some(slot) = values.get_mut(i) {
