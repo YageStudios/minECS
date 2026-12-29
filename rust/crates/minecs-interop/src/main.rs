@@ -1,5 +1,5 @@
 //! JSON array on stdin, one complete observation per line on stdout.
-mod generated;
+pub mod generated;
 mod observe;
 mod operations;
 #[cfg(test)]
@@ -41,6 +41,7 @@ fn component_ids(world: &World, op: &Json) -> Result<Vec<usize>> {
 #[derive(Default)]
 struct Runner {
     registry: Registry,
+    constructors: generated::Constructors,
     worlds: Vec<(String, World)>,
     aliases: HashMap<String, u32>,
     events: systems::Events,
@@ -61,7 +62,7 @@ impl Runner {
             "registerComponent" => {
                 let name = string(op, "name")?;
                 let schema = if op["generated"] == true {
-                    generated::component(name)
+                    generated::component(name)?
                 } else {
                     schema::schema(name, &op["fields"])?
                 };
@@ -136,7 +137,7 @@ impl Runner {
             }
             _ => {
                 let world = &mut self.worlds[target.ok_or("unknown world")?].1;
-                return operations::apply(world, op, &mut self.aliases);
+                return operations::apply(world, op, &mut self.aliases, &mut self.constructors);
             }
         }
         Ok(Json::Null)

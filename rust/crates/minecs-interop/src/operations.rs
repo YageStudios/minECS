@@ -86,7 +86,12 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
     Ok(Json::Null)
 }
 
-pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -> Result<Json> {
+pub fn apply(
+    world: &mut World,
+    op: &Json,
+    aliases: &mut HashMap<String, u32>,
+    constructors: &mut generated::Constructors,
+) -> Result<Json> {
     let action = string(op, "op")?;
     match action {
         "addEntity" => {
@@ -154,17 +159,14 @@ pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -
             let eid = entity(aliases, &op["entity"])?;
             match other {
                 "hasComponent" => return Ok(json!(world.has_component(cid, eid))),
-                "addComponent" if op["generated"] == true => {
-                    let coord = |key: &str| {
-                        op["data"][key]
-                            .as_f64()
-                            .ok_or("expected a numeric coordinate")
-                    };
-                    world.add_numbers(cid, eid, &[coord("x")?, coord("y")?])?;
-                }
                 "addComponent" => {
                     let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
-                    world.add_component(cid, eid, &data, op["reset"] != false)?;
+                    let reset = op["reset"] != false;
+                    if op["generated"] == true {
+                        constructors.add(world, cid, eid, &data, reset)?;
+                    } else {
+                        world.add_component(cid, eid, &data, reset)?;
+                    }
                 }
                 "removeComponent" => world.remove_component(cid, eid)?,
                 "disableComponent" => world.disable_component(cid, eid)?,

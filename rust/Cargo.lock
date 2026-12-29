@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "minecs-codegen"
+version = "0.2.5"
+dependencies = [
+ "minecs",
+]
+
+[[package]]
 name = "minecs-interop"
 version = "0.2.5"
 dependencies = [

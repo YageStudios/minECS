@@ -1,4 +1,7 @@
 use super::Measurements;
+use super::generated::{
+    BenchHealth, BenchHealthRow, BenchPosition, BenchPositionRow, BenchVelocity, BenchVelocityRow,
+};
 use minecs::*;
 
 pub const HP: usize = 2;
@@ -80,13 +83,49 @@ pub fn run(r: &Registry, n: u32, m: &mut Measurements) -> Result<(Vec<u8>, Vec<u
     for _ in 0..n {
         generated.add_entity()?;
     }
+    let pos = BenchPosition::bind(&generated)?;
+    let vel = BenchVelocity::bind(&generated)?;
+    let health = BenchHealth::bind(&generated)?;
     m.time("addNumeric", || {
         for i in 0..n {
-            generated.add_numbers(POS, i, &[i as f64, (i * 2) as f64])?;
+            pos.add(
+                &mut generated,
+                i,
+                BenchPositionRow {
+                    x: i as f64,
+                    y: (i * 2) as f64,
+                },
+            )?;
         }
         Ok(())
     })?;
-    assert_eq!(generated.number(POS, n - 1, 1), ((n - 1) * 2) as f64);
+    assert_eq!(pos.get_y(&generated, n - 1), ((n - 1) * 2) as f64);
+    m.time("addNumericTwo", || {
+        for i in 0..n {
+            vel.add(&mut generated, i, BenchVelocityRow { vx: 1., vy: 2. })?;
+            health.add(
+                &mut generated,
+                i,
+                BenchHealthRow {
+                    hp: 50.,
+                    max_hp: 100.,
+                },
+            )?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(vel.get_vy(&generated, n - 1), 2.);
+    assert_eq!(health.get_hp(&generated, n - 1), 50.);
+    m.time("generatedReadWrite", || {
+        for _ in 0..100 {
+            for i in 0..n {
+                let x = pos.get_x(&generated, i);
+                pos.set_x(&mut generated, i, x + 1.);
+            }
+        }
+        Ok(())
+    })?;
+    assert_eq!(pos.get_x(&generated, n - 1), (n + 99) as f64);
     drop(generated);
     let mut w = m.time("world", || r.create_world(n, Default::default()))?;
     m.time("addEntity", || {

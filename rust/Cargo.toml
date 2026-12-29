@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/minecs", "crates/minecs-interop"]
+members = ["crates/minecs", "crates/minecs-codegen", "crates/minecs-interop"]
 
 [workspace.package]
 version = "0.2.5"

@@ -31,6 +31,18 @@ sample(() => {
     for (let i = 0; i < n; i++) addComponent(generated, BenchPosition, i, { x: i, y: i * 2 });
   });
   if (generated(BenchPosition, n - 1).y !== (n - 1) * 2) throw Error("numeric constructor");
+  measure("addNumericTwo", () => {
+    for (let i = 0; i < n; i++) {
+      addComponent(generated, BenchVelocity, i, { vx: 1, vy: 2 });
+      addComponent(generated, BenchHealth, i, { hp: 50, maxHp: 100 });
+    }
+  });
+  if (generated(BenchVelocity, n - 1).vy !== 2 || generated(BenchHealth, n - 1).hp !== 50) throw Error("numeric pair");
+  for (let i = 0; i < n; i++) generated(BenchPosition, i);
+  measure("generatedReadWrite", () => {
+    for (let k = 0; k < 100; k++) for (let i = 0; i < n; i++) generated(BenchPosition, i).x++;
+  });
+  if (generated(BenchPosition, n - 1).x !== n + 99) throw Error("generated read/write");
   const w = measure("world", () => createWorld(n));
   if (!getSystem(w, Movement) || !getSystem(w, Health)) throw Error("system registration");
   measure("addEntity", () => {

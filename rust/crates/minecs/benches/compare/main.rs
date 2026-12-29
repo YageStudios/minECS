@@ -1,6 +1,9 @@
 //! The TypeScript and native workloads are run separately by parity/bench/run.mjs.
 mod basic;
 mod complex;
+/// Generated benchmark bindings.
+#[path = "../../examples/generated/bench.rs"]
+pub mod generated;
 mod mixed;
 use minecs::Result;
 use serde_json::json;

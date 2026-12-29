@@ -48,17 +48,12 @@ try {
     .filter((file) => file.endsWith(".profraw"))
     .map((file) => join(runDir, file));
   run(join(bin, "llvm-profdata"), ["merge", "-sparse", ...files, "-o", profile]);
-  const args = [
-    "--instr-profile=" + profile,
-    ...objects,
-    "--sources",
-    "crates/minecs/src",
-    "crates/minecs-interop/src",
-  ];
+  const crates = ["minecs", "minecs-codegen", "minecs-interop"];
+  const args = ["--instr-profile=" + profile, ...objects, "--sources", ...crates.map((name) => `crates/${name}/src`)];
   const cov = join(bin, "llvm-cov");
   process.stdout.write(run(cov, ["report", ...args]));
   const result = JSON.parse(run(cov, ["export", "-summary-only", ...args])).data[0];
-  for (const crate of ["minecs", "minecs-interop"]) {
+  for (const crate of crates) {
     const lines = result.files.filter((f) => f.filename.includes("/" + crate + "/src/")).map((f) => f.summary.lines);
     const total = lines.reduce((s, item) => s + item.count, 0);
     const covered = lines.reduce((s, item) => s + item.covered, 0);
