@@ -140,6 +140,7 @@ impl World {
         ))
     }
 
+    /// Capture a detached world graph. Use Value::stringify only for JSON text transport.
     pub fn serialize_json(&mut self) -> Result<Value> {
         self.tracking.resend();
         let mut memo = HashMap::new();

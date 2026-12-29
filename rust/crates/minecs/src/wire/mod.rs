@@ -151,6 +151,7 @@ pub struct DeltaSerializer {
 }
 
 impl DeltaSerializer {
+    /// Start a sender without a baseline. Use one sender per independent peer.
     pub fn new() -> Self {
         Self::default()
     }

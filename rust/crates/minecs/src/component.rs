@@ -4,19 +4,24 @@ use crate::{FieldHandle, Result, Scalar, Schema, Store, Value, World, WorldCompo
 /// after removal, reload or id reuse. Resolve it against its original world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Accessor {
+    /// Frozen registry index. A load may change the corresponding mask bit.
     pub component: usize,
+    /// Slot address. Reusing an entity id changes which entity this handle observes.
     pub entity: u32,
 }
 
 impl Accessor {
+    /// Capture a shallow object, including the component type name.
     pub fn snapshot(self, world: &mut World) -> Result<Value> {
         world.snapshot_component(self.component, self.entity)
     }
 
+    /// Use accessor conversions and track returned mutable values for the next delta.
     pub fn read(self, world: &mut World, field: usize) -> Result<Value> {
         world.read(self.component, self.entity, field)
     }
 
+    /// Assign through the accessor, including fixed-array prefix copy semantics.
     pub fn write(self, world: &mut World, field: usize, value: &Value) -> Result<()> {
         world.write(self.component, self.entity, field, value)
     }
@@ -30,12 +35,15 @@ impl World {
             .map_err(|_| format!("minECS - component {name} is not registered in this world"))
     }
 
+    /// Registered component ids in the current serialization order.
     pub fn component_list(&self) -> &[usize] {
         &self.order
     }
+    /// Descriptor for a known registry id, even if its store was excluded.
     pub fn schema(&self, cid: usize) -> &Schema {
         &self.schemas[cid]
     }
+    /// Look up a registered store, with a diagnostic for excluded components.
     pub fn component(&self, cid: usize) -> Result<&WorldComponent> {
         self.components
             .get(cid)
@@ -57,18 +65,22 @@ impl World {
                 format!("minECS - component {name} is not registered in this world ({known})")
             })
     }
+    /// Return the generation and bit of a registered component. These can move on load.
     pub fn component_layout(&self, cid: usize) -> (usize, u32) {
         let component = self.components[cid].as_ref().expect("registered component");
         (component.generation, component.bitflag)
     }
+    /// Check whether this world allocated the component's columns.
     pub fn is_component_registered(&self, cid: usize) -> bool {
         self.components.get(cid).is_some_and(Option::is_some)
     }
+    /// Check a public type name against this world's selected component subset.
     pub fn is_component_registered_by_name(&self, name: &str) -> bool {
         self.component_id(name)
             .is_ok_and(|id| self.is_component_registered(id))
     }
 
+    /// Allocate a previously excluded component in the next local mask slot.
     pub fn register_component(&mut self, cid: usize) -> Result<()> {
         if self.is_component_registered(cid) {
             return Ok(());
@@ -102,6 +114,7 @@ impl World {
         Ok(())
     }
 
+    /// Read the mask directly. A disabled component may still be in a query.
     pub fn has_component(&self, cid: usize, eid: u32) -> bool {
         let Some(Some(c)) = self.components.get(cid) else {
             return false;
@@ -175,6 +188,7 @@ impl World {
         self.update_queries(cid, eid)
     }
 
+    /// Clear only the membership bit. Keep values and query membership intact.
     pub fn disable_component(&mut self, cid: usize, eid: u32) -> Result<()> {
         self.require_entity(eid)?;
         if !self.has_component(cid, eid) {
@@ -189,6 +203,7 @@ impl World {
         Ok(())
     }
 
+    /// Schedule query exits and dispatch cleanup without clearing the underlying slot.
     pub fn remove_component(&mut self, cid: usize, eid: u32) -> Result<()> {
         self.require_entity(eid)?;
         if !self.has_component(cid, eid) {
@@ -203,6 +218,7 @@ impl World {
         self.update_queries(cid, eid)
     }
 
+    /// Bind a registered type to a slot, independently of current membership.
     pub fn accessor(&self, cid: usize, eid: u32) -> Result<Accessor> {
         self.component(cid)?;
         Ok(Accessor {
@@ -227,6 +243,7 @@ impl World {
         Ok(col.read(eid))
     }
 
+    /// Read a field as a JS value. Fixed arrays and dynamic objects can alias live data.
     pub fn read(&mut self, cid: usize, eid: u32, field: usize) -> Result<Value> {
         self.component(cid)?;
         let value = self.components[cid]
@@ -242,6 +259,7 @@ impl World {
         Ok(value)
     }
 
+    /// Apply accessor conversion without repeating schema validation.
     pub fn write(&mut self, cid: usize, eid: u32, field: usize, value: &Value) -> Result<()> {
         self.component(cid)?;
         let c = self.components[cid].as_mut().unwrap();
@@ -260,28 +278,34 @@ impl World {
     pub fn number(&self, cid: usize, eid: u32, field: usize) -> f64 {
         self.components[cid].as_ref().unwrap().store.columns[field].number(eid)
     }
+    /// Store a JS number with the column's conversion and mark it for delta consumers.
     #[inline]
     pub fn set_number(&mut self, cid: usize, eid: u32, field: usize, value: f64) {
         self.components[cid].as_mut().unwrap().store.columns[field].set_number(eid, value);
         self.tracking.mark(cid, field, eid);
     }
+    /// Load a scalar from a valid slot. Resolve the handle against this registry first.
     #[inline]
     pub fn get<T: Scalar>(&self, key: FieldHandle<T>, eid: u32) -> T {
         T::from_number(self.number(key.component, eid, key.field))
     }
+    /// Write an already converted native scalar. Use `set_number` for JS numeric coercion.
     #[inline]
     pub fn set<T: Scalar>(&mut self, key: FieldHandle<T>, eid: u32, value: T) {
         self.set_number(key.component, eid, key.field, value.to_number());
     }
 
+    /// Read an element of a fixed array at a valid slot. Excess indices return NaN.
     pub fn element(&self, cid: usize, eid: u32, field: usize, index: usize) -> f64 {
         self.components[cid].as_ref().unwrap().store.columns[field].get(eid, index)
     }
+    /// Store an element of a fixed array and notify consumers. Excess indices are ignored.
     pub fn set_element(&mut self, cid: usize, eid: u32, field: usize, index: usize, value: f64) {
         self.components[cid].as_mut().unwrap().store.columns[field].set(eid, index, value);
         self.tracking.mark(cid, field, eid);
     }
 
+    /// Shallow component projection. Nested objects and live fixed-array views remain shared.
     pub fn snapshot_component(&mut self, cid: usize, eid: u32) -> Result<Value> {
         let count = self.component(cid)?.store.columns.len();
         let mut entries = Vec::with_capacity(count + 1);
@@ -296,6 +320,7 @@ impl World {
         Ok(Value::object(entries))
     }
 
+    /// Project all enabled components of a live entity in world registration order.
     pub fn snapshot_entity(&mut self, eid: u32) -> Result<Value> {
         self.require_entity(eid)?;
         let mut values = Vec::new();
@@ -311,6 +336,7 @@ impl World {
         Ok(Value::object(values))
     }
 
+    /// Project every live entity. Integer keys follow JavaScript object enumeration order.
     pub fn snapshot(&mut self) -> Value {
         let mut entries = Vec::with_capacity(self.entities.dense.len());
         for i in 0..self.entities.dense.len() {

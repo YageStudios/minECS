@@ -17,12 +17,14 @@ impl<T> Clone for ComponentHandle<T> {
 }
 
 impl<T> ComponentHandle<T> {
+    /// Use a known index from the complete, frozen component list.
     pub const fn new(index: usize) -> Self {
         Self {
             index,
             marker: PhantomData,
         }
     }
+    /// Index accepted by world membership and access methods.
     pub const fn id(self) -> usize {
         self.index
     }
@@ -32,7 +34,9 @@ impl<T> ComponentHandle<T> {
 /// aliases may address the same slot, with explicit load/store order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldHandle<T> {
+    /// Index into the frozen registry.
     pub component: usize,
+    /// Physical scalar column within the component.
     pub field: usize,
     marker: PhantomData<fn() -> T>,
 }
@@ -50,6 +54,7 @@ impl<T> FieldHandle<T> {
 }
 
 impl Schema {
+    /// Check that the named property is a scalar of the requested representation.
     pub fn handle<T: Scalar>(&self, component: usize, field: &str) -> Result<FieldHandle<T>> {
         let index = self
             .field_index(field)
@@ -68,9 +73,13 @@ impl Schema {
 /// Native scalar representation for a typed field. Use numeric JS access
 /// paths instead when an expression must wrap on store or calculate in f64.
 pub trait Scalar: Copy {
+    /// Expected physical element type for the field.
     const KIND: NumericType;
+    /// Distinguish boolean access from numeric byte access.
     const BOOLEAN: bool = false;
+    /// Convert an already stored column value to the generated Rust type.
     fn from_number(number: f64) -> Self;
+    /// Widen the native value for the component store.
     fn to_number(self) -> f64;
 }
 

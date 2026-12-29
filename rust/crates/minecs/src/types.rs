@@ -21,6 +21,7 @@ pub const TYPES: [(&str, NumericType); 10] = [
 pub const UNSIGNED_MAX: [(&str, u64); 3] =
     [("uint8", 1 << 8), ("uint16", 1 << 16), ("uint32", 1 << 32)];
 
+/// Alternate numeric decorator names in TypeScript enumeration order.
 pub const ALT_NUMBER_TYPES: [&str; 10] = [
     "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64",
 ];
@@ -31,6 +32,7 @@ impl NumericType {
         self.name().trim_end_matches("Array")
     }
 
+    /// Resolve a raw store key, including `eid` as an unsigned four-byte integer.
     pub fn from_key(key: &str) -> Option<Self> {
         TYPES
             .into_iter()

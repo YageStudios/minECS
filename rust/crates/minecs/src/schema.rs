@@ -9,27 +9,49 @@ use crate::{NumericType, Value, value::index_key};
 /// storage differ for entity references, enums, int64 and uint64.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldType {
+    /// Unconstrained dynamic property without a specific primitive decorator.
     Any,
+    /// JavaScript number stored as IEEE 754 binary64.
     Number,
+    /// Unsigned byte storage with a boolean accessor.
     Boolean,
+    /// Dynamic text, including lone UTF-16 units in values.
     String,
+    /// An object with unrestricted nested keys.
     Object,
+    /// Dynamic numeric entity reference, distinct from the raw `eid` store type.
     Entity,
+    /// An array of entity references with dynamic length.
     EntityArray,
+    /// Signed byte with JS truncation and modular conversion.
     Int8,
+    /// Unsigned byte with JS truncation and modular conversion.
     Uint8,
+    /// Signed two-byte integer, wrapping on numeric assignment.
     Int16,
+    /// Unsigned two-byte integer, wrapping on numeric assignment.
     Uint16,
+    /// Signed four-byte integer with JS ToInt32 conversion.
     Int32,
+    /// Unsigned four-byte integer with JS ToUint32 conversion.
     Uint32,
+    /// Dynamic JavaScript number, including fractional values.
     Int64,
+    /// Dynamic JavaScript number, even when a value is negative.
     Uint64,
+    /// Round to IEEE 754 binary32 at the storage boundary.
     Float32,
+    /// Explicit binary64 field, physically identical to Number.
     Float64,
+    /// Variable-length array, with item validation on component addition.
     Array(Box<FieldType>),
+    /// Array with a fixed width for supported typed elements. Other elements stay dynamic.
     Fixed(Box<FieldType>, usize),
+    /// Validate a property bag against a nested schema.
     Nested(Box<Schema>),
+    /// Validate each enumerable string property against the specified item type.
     Map(Box<FieldType>),
+    /// Numeric enum members in declaration order, with names for editor metadata.
     Enum(Vec<(String, f64)>),
 }
 
@@ -74,10 +96,12 @@ impl FieldType {
         }
     }
 
+    /// Whether override processing should treat this field as a JS array.
     pub fn is_array(&self) -> bool {
         matches!(self, Self::Array(_) | Self::Fixed(_, _) | Self::EntityArray)
     }
 
+    /// Whether this field contributes to the descriptor's entity-reference list.
     pub fn is_entity(&self) -> bool {
         match self {
             Self::Entity | Self::EntityArray => true,
@@ -86,6 +110,7 @@ impl FieldType {
         }
     }
 
+    /// JSON Schema primitive name before nullable and union alternatives are applied.
     pub fn schema_type(&self) -> &'static str {
         match self {
             Self::Any => "any",
@@ -102,11 +127,17 @@ impl FieldType {
 /// that key when absent or explicitly undefined, before checking its type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
+    /// JS property name after decorator normalization.
     pub name: String,
+    /// Primary type used to determine physical storage.
     pub kind: FieldType,
+    /// Validation default. Object defaults are copied separately for each entity.
     pub default: Option<Value>,
+    /// Reject an absent or undefined field after defaults have been applied.
     pub required: bool,
+    /// Permit null during validation. Numeric storage still coerces null to zero.
     pub nullable: bool,
+    /// Additional accepted logical types, without changing the column layout.
     pub secondary: Vec<FieldType>,
 }
 
@@ -127,6 +158,7 @@ impl Field {
         }
     }
 
+    /// Fill missing or undefined inputs during validation and require the resulting key.
     pub fn default_value(mut self, value: impl Into<Value>) -> Self {
         let value = value.into();
         // generateSchema merges different scalar types, while array and
@@ -148,6 +180,7 @@ impl Field {
         self
     }
 
+    /// Include another logical schema type, preserving the primary storage kind.
     pub fn or_type(mut self, kind: FieldType) -> Self {
         if self.kind.schema_type() != kind.schema_type()
             && !self
@@ -160,11 +193,13 @@ impl Field {
         self
     }
 
+    /// Reject missing values unless a default supplies one.
     pub fn required(mut self) -> Self {
         self.required = true;
         self
     }
 
+    /// Request nullable validation. Enum member constraints still apply.
     pub fn nullable(mut self) -> Self {
         self.nullable = true;
         self
@@ -176,14 +211,19 @@ impl Field {
 /// are still applied in property declaration order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schema {
+    /// Stable name used by generated code, queries and wire layouts.
     pub name: String,
+    /// User metadata carried by the component decorator.
     pub category: f64,
+    /// Whether to include the component's implicit type property.
     pub is_component: bool,
+    /// Column order, with typed fields before dynamic values. Modify via `add_field`.
     pub fields: Vec<Field>,
     declaration_order: Vec<usize>,
 }
 
 impl Schema {
+    /// Start a component descriptor. An empty descriptor represents a tag.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -200,16 +240,19 @@ impl Schema {
         self
     }
 
+    /// Attach the decorator's numeric category without changing registration order.
     pub fn category(mut self, category: impl Into<f64>) -> Self {
         self.category = category.into();
         self
     }
 
+    /// Builder form of `add_field` for generated schema literals.
     pub fn field(mut self, field: Field) -> Self {
         self.add_field(field);
         self
     }
 
+    /// Add or replace a field while maintaining declaration and physical column indices.
     pub fn add_field(&mut self, field: Field) {
         let position = self.field_index(&field.name).map(|old| {
             self.fields.remove(old);
@@ -249,14 +292,17 @@ impl Schema {
         self.fields.insert(slot, field);
     }
 
+    /// Resolve a property name to its physical column index.
     pub fn field_index(&self, name: &str) -> Option<usize> {
         self.fields.iter().position(|field| field.name == name)
     }
 
+    /// Visit properties in JS enumeration order before storage grouping.
     pub fn declared_fields(&self) -> impl Iterator<Item = &Field> {
         self.declaration_order.iter().map(|&i| &self.fields[i])
     }
 
+    /// Visit entity reference and reference-array property names in declaration order.
     pub fn entity_types(&self) -> impl Iterator<Item = &str> {
         self.declared_fields()
             .filter(|f| f.kind.is_entity())
@@ -290,6 +336,7 @@ pub fn string_to_enum(value: &Value, variants: &[(String, f64)]) -> Value {
     value.clone()
 }
 
+/// Return the first name with the requested numeric enum value.
 pub fn enum_to_string(value: f64, variants: &[(String, f64)]) -> Option<&str> {
     variants
         .iter()

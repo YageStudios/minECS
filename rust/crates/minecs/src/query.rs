@@ -8,12 +8,19 @@ use std::rc::Rc;
 /// A resolved query. Members include any pending removals until the next commit.
 #[derive(Debug, Default)]
 pub struct Query {
+    /// Lookup name in the world's serialized query map.
     pub name: String,
+    /// Sorted component names joined by a vertical bar.
     pub query_key: String,
+    /// Live iteration order, including pending exits.
     pub members: SparseSet,
+    /// Deferred removals in request order. Commits consume this list in reverse.
     pub to_remove: SparseSet,
+    /// Whether this query is scheduled for the next global commit.
     pub dirty: bool,
+    /// Required bits for each referenced entity-mask generation.
     pub masks: BTreeMap<usize, u32>,
+    /// First encounter order, which is observable in serialized bytes.
     pub generations: Vec<usize>,
     pub(crate) systems: Vec<usize>,
 }
@@ -30,6 +37,7 @@ impl Query {
         })
     }
 
+    /// Return the post-commit order without modifying either sparse set.
     pub fn peek(&self) -> Vec<u32> {
         if !self.dirty {
             return self.members.dense.clone();
@@ -41,6 +49,7 @@ impl Query {
         set.dense
     }
 
+    /// Test logical membership after pending removals without committing them.
     pub fn peek_has(&self, eid: u32) -> bool {
         self.members.has(eid) && !(self.dirty && self.to_remove.has(eid))
     }
@@ -90,6 +99,7 @@ struct Definition {
 pub struct QueryInstance(Rc<Definition>);
 
 impl QueryInstance {
+    /// The registry cache key, independent of the original argument order.
     pub fn key(&self) -> &str {
         &self.0.key
     }
@@ -102,6 +112,7 @@ impl QueryInstance {
             .collect()
     }
 
+    /// Create membership on first use and commit all pending exits, except during draw.
     pub fn execute<'a>(&self, world: &'a mut World) -> Result<&'a [u32]> {
         if world.drawing {
             world.draw_result = self.peek(world)?;
@@ -129,6 +140,7 @@ impl QueryInstance {
         world.for_each(index, run)
     }
 
+    /// Compute logical results without creating membership or modifying the simulation.
     pub fn peek(&self, world: &World) -> Result<Vec<u32>> {
         if let Some(q) = world.queries.iter().find(|q| q.name == self.key()) {
             return Ok(q.peek());
@@ -139,6 +151,7 @@ impl QueryInstance {
             .collect())
     }
 
+    /// Check existing membership, including pending exits during simulation. Does not register a query.
     pub fn has(&self, world: &World, eid: u32) -> bool {
         if let Some(q) = world.queries.iter().find(|q| q.name == self.key()) {
             return if world.drawing {
@@ -157,10 +170,12 @@ impl QueryInstance {
 }
 
 impl World {
+    /// All materialized queries in hook and serialization order.
     pub fn queries(&self) -> &[Query] {
         &self.queries
     }
 
+    /// Resolve the registry's canonical definition without populating a membership set.
     pub fn define_query(&self, components: &[usize]) -> Result<QueryInstance> {
         let names = components
             .iter()
@@ -228,19 +243,23 @@ impl World {
         }
     }
 
+    /// Like `define_query(cids)?.peek(self)`. Does not commit removals.
     pub fn peek(&self, cids: &[usize]) -> Result<Vec<u32>> {
         self.define_query(cids)?.peek(self)
     }
 
+    /// Test existing membership. Returns false for an unknown component id.
     pub fn query_has(&self, cids: &[usize], eid: u32) -> bool {
         self.define_query(cids)
             .is_ok_and(|query| query.has(self, eid))
     }
 
+    /// Execute a definition by component ids. Retain a QueryInstance for repeated calls.
     pub fn query(&mut self, cids: &[usize]) -> Result<&[u32]> {
         self.define_query(cids)?.execute(self)
     }
 
+    /// Sort the dense list and rebuild its sparse index. Draws sort only their copy.
     pub fn sort_query(
         &mut self,
         cids: &[usize],
@@ -257,6 +276,7 @@ impl World {
         Ok(())
     }
 
+    /// Apply every pending query exit, swapping in the last dense id at each removal.
     pub fn commit_removals(&mut self) {
         for index in self.dirty.drain(..) {
             self.queries[index].commit();

@@ -4,8 +4,11 @@ use std::collections::HashSet;
 
 /// Storage and mask location for one component in a particular world.
 pub struct WorldComponent {
+    /// Index of the mask row assigned by the current world layout.
     pub generation: usize,
+    /// Single bit within that row. A generation uses 31 bits.
     pub bitflag: u32,
+    /// World-local backing columns, also for slots without current membership.
     pub store: Store,
     pub(crate) queries: Vec<usize>,
 }
@@ -66,40 +69,52 @@ impl World {
         }
     }
 
+    /// Current entity limit. Loading a smaller world can reduce this.
     pub fn size(&self) -> u32 {
         self.size
     }
+    /// Creation-time storage limit, retained across loads.
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
+    /// First id that has never been allocated in the current world state.
     pub fn entity_cursor(&self) -> u32 {
         self.entity_cursor
     }
+    /// Simulation step count. Draw passes leave this unchanged.
     pub fn frame(&self) -> u64 {
         self.frame
     }
+    /// Replace the simulation count, for example when restoring an external replay.
     pub fn set_frame(&mut self, frame: u64) {
         self.frame = frame;
     }
+    /// Next local mask bit. The next generation starts again at one.
     pub fn bitflag(&self) -> u32 {
         self.bitflag
     }
+    /// Live entity ids in sparse-set iteration order.
     pub fn entities(&self) -> &[u32] {
         &self.entities.dense
     }
+    /// Free ids in removal order. Recycling uses the last entry first.
     pub fn removed(&self) -> &[u32] {
         &self.removed
     }
+    /// Per-generation rows indexed by entity id. Disabled membership bits are cleared.
     pub fn entity_masks(&self) -> &[Vec<u32>] {
         &self.masks
     }
+    /// Reorder live entity iteration and fix the associated sparse indices.
     pub fn sort_entities(&mut self, compare: impl FnMut(u32, u32) -> std::cmp::Ordering) {
         self.entities.sort_by(compare);
     }
+    /// Check liveness independently of component or query membership.
     pub fn entity_exists(&self, eid: u32) -> bool {
         self.entities.has(eid)
     }
 
+    /// Allocate the next id or pop a recycled one when the reuse threshold is exceeded.
     pub fn add_entity(&mut self) -> Result<u32> {
         let threshold = (self.size as usize + 50) / 100;
         let eid = if !self.removed.is_empty()

@@ -27,11 +27,14 @@ pub struct Registry {
 /// An explicit empty list selects none.
 #[derive(Clone, Debug, Default)]
 pub struct WorldOptions {
+    /// Allowed type names. Local bits are allocated in frozen registry order.
     pub components: Option<Vec<String>>,
+    /// Allowed system names. Explicitly selecting an incompatible system returns an error.
     pub systems: Option<Vec<String>>,
 }
 
 impl Registry {
+    /// Start an independent namespace for a game and its worlds.
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,10 +57,12 @@ impl Registry {
         Ok(())
     }
 
+    /// Descriptors in UTF-16 name order. Indices stabilize on first nonempty world creation.
     pub fn component_list(&self) -> &[Schema] {
         &self.schemas
     }
 
+    /// Find a descriptor by its decorated name before or after world creation.
     pub fn get_component_by_type(&self, name: &str) -> Option<&Schema> {
         self.schemas.iter().find(|s| s.name == name)
     }
@@ -73,6 +78,7 @@ impl Registry {
         Ok(self.definitions.define(names))
     }
 
+    /// Register a per-world factory. Its name is the native system identity.
     pub fn system(&mut self, mut descriptor: SystemDescriptor) -> Result<()> {
         if self.systems.iter().any(|s| s.name == descriptor.name) {
             return Err(format!("minECS - duplicate system {}", descriptor.name));
@@ -89,6 +95,7 @@ impl Registry {
         Ok(())
     }
 
+    /// Allocate fixed-capacity stores and bind systems compatible with the selected subset.
     pub fn create_world(&self, size: u32, options: WorldOptions) -> Result<World> {
         if !self.schemas.is_empty() {
             self.frozen.set(true);
@@ -158,6 +165,7 @@ impl Registry {
         Ok(world)
     }
 
+    /// Create a 1,000-slot world using all defined components and compatible systems.
     pub fn world(&self) -> Result<World> {
         self.create_world(1000, WorldOptions::default())
     }

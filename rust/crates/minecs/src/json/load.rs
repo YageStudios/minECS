@@ -190,6 +190,7 @@ impl World {
         Ok(())
     }
 
+    /// Load an in-memory JSON world, including optional residual rows and shared paths.
     pub fn load_json(&mut self, value: &Value) -> Result<()> {
         self.assert_fits(uint(value, "size")?)?;
         let h = header(value)?;

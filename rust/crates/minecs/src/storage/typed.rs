@@ -7,20 +7,32 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum NumericType {
+    /// Signed eight-bit integers.
     I8,
+    /// Unsigned eight-bit integers with wrapping conversion.
     U8,
+    /// Unsigned bytes with clamping and ties-to-even rounding.
     U8Clamped,
+    /// Signed sixteen-bit integers.
     I16,
+    /// Unsigned sixteen-bit integers.
     U16,
+    /// Signed thirty-two-bit integers.
     I32,
+    /// Unsigned thirty-two-bit integers, also used for raw entity ids.
     U32,
+    /// IEEE 754 single precision.
     F32,
+    /// IEEE 754 double precision.
     F64,
+    /// Signed BigInt elements in dynamic typed arrays.
     I64,
+    /// Unsigned BigInt elements in dynamic typed arrays.
     U64,
 }
 
 impl NumericType {
+    /// Codec order for all eleven JavaScript typed array constructors.
     pub const TYPES: [Self; 11] = [
         Self::I8,
         Self::U8,
@@ -35,6 +47,7 @@ impl NumericType {
         Self::U64,
     ];
 
+    /// Bytes per element, excluding any array or object metadata.
     pub const fn bytes(self) -> usize {
         match self {
             Self::I8 | Self::U8 | Self::U8Clamped => 1,
@@ -44,6 +57,7 @@ impl NumericType {
         }
     }
 
+    /// Exact JS constructor name, including the Array suffix.
     pub const fn name(self) -> &'static str {
         match self {
             Self::I8 => "Int8Array",
@@ -60,10 +74,12 @@ impl NumericType {
         }
     }
 
+    /// Look up a JS constructor name. Use `from_key` for raw store keys.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::TYPES.into_iter().find(|kind| kind.name() == name)
     }
 
+    /// Whether assigning JS numbers requires explicit BigInt conversion.
     pub const fn is_bigint(self) -> bool {
         matches!(self, Self::I64 | Self::U64)
     }
@@ -73,16 +89,27 @@ impl NumericType {
 /// Fixed-width component arrays use one buffer for all entities.
 #[derive(Debug)]
 pub enum TypedArray {
+    /// Signed eight-bit integers.
     I8(Vec<i8>),
+    /// Unsigned eight-bit integers with wrapping conversion.
     U8(Vec<u8>),
+    /// Unsigned bytes with clamping and ties-to-even rounding.
     U8Clamped(Vec<u8>),
+    /// Signed sixteen-bit integers.
     I16(Vec<i16>),
+    /// Unsigned sixteen-bit integers.
     U16(Vec<u16>),
+    /// Signed thirty-two-bit integers.
     I32(Vec<i32>),
+    /// Unsigned thirty-two-bit integers, also used for raw entity ids.
     U32(Vec<u32>),
+    /// IEEE 754 single precision.
     F32(Vec<f32>),
+    /// IEEE 754 double precision.
     F64(Vec<f64>),
+    /// Signed BigInt elements in dynamic typed arrays.
     I64(Vec<i64>),
+    /// Unsigned BigInt elements in dynamic typed arrays.
     U64(Vec<u64>),
     /// A fixed-array view into a column's native buffer. Created on first
     /// accessor read, not by direct numeric access or serialization.
@@ -155,6 +182,7 @@ impl TypedArray {
         }
     }
 
+    /// Allocate a zeroed array of the given number of elements.
     pub fn new(kind: NumericType, length: usize) -> Self {
         match kind {
             NumericType::I8 => Self::I8(vec![0; length]),
@@ -171,6 +199,7 @@ impl TypedArray {
         }
     }
 
+    /// Convert each value using the target JS element representation.
     pub fn from_values(kind: NumericType, values: &[Value]) -> Result<Self> {
         let mut out = Self::new(kind, values.len());
         for (i, value) in values.iter().enumerate() {
@@ -179,6 +208,7 @@ impl TypedArray {
         Ok(out)
     }
 
+    /// Underlying element type, also for a live fixed-column view.
     pub const fn kind(&self) -> NumericType {
         match self {
             Self::I8(_) => NumericType::I8,
@@ -196,6 +226,7 @@ impl TypedArray {
         }
     }
 
+    /// Element count of this array or view.
     pub fn len(&self) -> usize {
         match self {
             Self::I8(v) => v.len(),
@@ -212,10 +243,12 @@ impl TypedArray {
         }
     }
 
+    /// Whether the visible range contains no elements.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Resize owned storage with zero initialization of new elements.
     pub fn resize(&mut self, len: usize) {
         match self {
             Self::I8(v) => v.resize(len, 0),
@@ -256,6 +289,7 @@ impl TypedArray {
         }
     }
 
+    /// Read one JS number or BigInt. Invalid indices return undefined.
     pub fn get(&self, i: usize) -> Value {
         if i >= self.len() {
             return Value::Undefined;
@@ -268,10 +302,12 @@ impl TypedArray {
         }
     }
 
+    /// Copy the visible range into individual JS values.
     pub fn values(&self) -> Vec<Value> {
         (0..self.len()).map(|i| self.get(i)).collect()
     }
 
+    /// Assign using JS conversion. An out-of-range index has no effect.
     pub fn set(&mut self, i: usize, value: &Value) -> Result<()> {
         if i >= self.len() {
             return Ok(());

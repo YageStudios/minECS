@@ -3,15 +3,22 @@ use crate::{Result, World};
 /// Elapsed times are milliseconds, including custom run_all implementations.
 #[derive(Debug, Default, Clone)]
 pub struct SystemTiming {
+    /// System identity from the registered descriptor.
     pub name: String,
+    /// Inclusive elapsed milliseconds for this system.
     pub total_time: f64,
+    /// Number of entity visits attributed to measured batches.
     pub total_calls: usize,
+    /// Elapsed milliseconds per entity, or zero when no entities were counted.
     pub average_time: f64,
 }
 
+/// Aggregate profile since the most recent timed frame.
 #[derive(Debug, Default, Clone)]
 pub struct WorldTiming {
+    /// Only systems that ran, in first completion order.
     pub systems: Vec<SystemTiming>,
+    /// Sum of measured system times in milliseconds.
     pub total_time: f64,
 }
 
@@ -28,6 +35,7 @@ impl World {
     pub fn set_clock(&mut self, clock: fn() -> f64) {
         self.clock = Some(clock);
     }
+    /// Inspect the active profile, including later manual calls.
     pub fn timing(&self) -> Option<&WorldTiming> {
         self.timing.as_ref()
     }
@@ -51,10 +59,12 @@ impl World {
                 }),
         )
     }
+    /// Disable profiling and release all accumulated counters.
     pub fn clear_timing(&mut self) {
         self.timing = None;
     }
 
+    /// Start a fresh profile and execute one simulation step. Bare WASM requires a clock.
     pub fn step_timing(&mut self) -> Result<()> {
         #[cfg(not(target_family = "wasm"))]
         self.clock.get_or_insert(now);

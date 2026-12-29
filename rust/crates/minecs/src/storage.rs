@@ -15,6 +15,7 @@ use crate::{Result, Schema, Value};
 /// to a world. Removing membership alone never clears the underlying values.
 #[derive(Clone, Debug)]
 pub struct Store {
+    /// One physical property per column, indexed by the schema's field index.
     pub columns: Vec<Column>,
     capacity: usize,
     defaults: Option<Vec<Option<Value>>>,
@@ -22,6 +23,7 @@ pub struct Store {
 }
 
 impl Store {
+    /// Build typed and dynamic columns and prepare the empty-override validation result.
     pub fn new(schema: &Schema, capacity: usize) -> Result<Self> {
         let columns = schema
             .fields
@@ -36,9 +38,11 @@ impl Store {
         })
     }
 
+    /// Number of addressable entity slots in each column.
     pub const fn capacity(&self) -> usize {
         self.capacity
     }
+    /// Whether membership needs no property storage.
     pub fn is_tag(&self) -> bool {
         self.layout
             .as_ref()
@@ -126,12 +130,14 @@ impl Store {
         Ok(())
     }
 
+    /// Restore zero and undefined storage across the entire store, without applying defaults.
     pub fn reset(&mut self) {
         for column in &mut self.columns {
             column.reset();
         }
     }
 
+    /// Clear one valid slot, including all its fixed-width elements.
     pub fn reset_for(&mut self, eid: u32) {
         for column in &mut self.columns {
             column.reset_for(eid);

@@ -8,11 +8,14 @@ use std::collections::HashSet;
 /// Position and low-level typed key of one flattened property.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawField {
+    /// Property names from the raw layout root down to the column.
     pub path: Vec<String>,
+    /// Internal store key. Both `ui32` and `eid` have a u32 representation.
     pub key: String,
 }
 
 impl RawField {
+    /// Distinguish raw entity references from ordinary u32 columns.
     pub fn is_eid(&self) -> bool {
         self.key == "eid"
     }
@@ -22,12 +25,15 @@ impl RawField {
 /// component descriptors. Non-column leaves remain accessible on `schema`.
 #[derive(Clone, Debug)]
 pub struct RawLayout {
+    /// Original low-level layout including nested objects.
     pub schema: Value,
+    /// Flattened property descriptors in backing-column order.
     pub fields: Vec<RawField>,
     pub(super) tag: bool,
 }
 
 impl RawLayout {
+    /// Resolve a nested path to its flattened column index.
     pub fn index(&self, path: &[&str]) -> Option<usize> {
         self.fields.iter().position(|field| field.path == path)
     }
@@ -172,6 +178,7 @@ impl Store {
         })
     }
 
+    /// Return path metadata only for stores created from raw layouts.
     pub fn raw_layout(&self) -> Option<&RawLayout> {
         self.layout.as_ref()
     }

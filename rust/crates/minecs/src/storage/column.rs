@@ -30,6 +30,7 @@ impl Clone for Column {
 }
 
 impl Column {
+    /// Allocate storage for the primary field kind at the requested entity capacity.
     pub fn new(kind: &FieldType, capacity: usize) -> Result<Self> {
         let Some(numeric) = kind.numeric() else {
             if capacity > isize::MAX as usize / size_of::<Value>() {
@@ -72,6 +73,7 @@ impl Column {
         })
     }
 
+    /// Number of entity slots, independent of the number of elements in a fixed array.
     pub fn capacity(&self) -> usize {
         match &self.data {
             Data::Dynamic(values) => values.len(),
@@ -79,10 +81,12 @@ impl Column {
         }
     }
 
+    /// Element representation, or None for a dynamic column.
     pub fn kind(&self) -> Option<NumericType> {
         self.typed_data().map(TypedArray::kind)
     }
 
+    /// Native backing data for numeric fields, including flattened fixed arrays.
     pub fn typed_data(&self) -> Option<&TypedArray> {
         match &self.data {
             Data::Typed(values) => Some(values),
@@ -94,9 +98,11 @@ impl Column {
     pub const fn length(&self) -> usize {
         self.length
     }
+    /// True for array fields even when the stored width is one.
     pub const fn is_fixed(&self) -> bool {
         self.fixed
     }
+    /// Whether scalar reads convert the underlying byte to a JS boolean.
     pub const fn is_boolean(&self) -> bool {
         self.boolean
     }
@@ -112,6 +118,7 @@ impl Column {
         }
     }
 
+    /// Allocate a zeroed shadow with the same shape and no shared views.
     pub fn zero_like(&self) -> Self {
         let data = match &self.data {
             Data::Typed(v) => Data::Typed(TypedArray::new(v.kind(), v.len())),
@@ -124,6 +131,7 @@ impl Column {
         }
     }
 
+    /// Borrow a dynamic cell, or return None for typed or out-of-range access.
     pub fn raw(&self, eid: u32) -> Option<&Value> {
         match &self.data {
             Data::Dynamic(values) => values.get(eid as usize),
@@ -240,6 +248,7 @@ impl Column {
         }
     }
 
+    /// Store the first numeric element of an allocated slot, applying JS width conversion.
     #[inline]
     pub fn set_number(&mut self, eid: u32, value: f64) {
         let i = eid as usize * self.length;
@@ -251,6 +260,7 @@ impl Column {
         }
     }
 
+    /// Read a numeric element. An index beyond the row width produces NaN.
     #[inline]
     pub fn get(&self, eid: u32, index: usize) -> f64 {
         if index >= self.length {
@@ -262,6 +272,7 @@ impl Column {
         }
     }
 
+    /// Assign one numeric element. As with TypedArray, indices past the row are ignored.
     #[inline]
     pub fn set(&mut self, eid: u32, index: usize, value: f64) {
         if index >= self.length {
@@ -272,6 +283,7 @@ impl Column {
         }
     }
 
+    /// Clear an allocated row, retaining any outstanding fixed-array view.
     pub fn reset_for(&mut self, eid: u32) {
         let i = eid as usize;
         match &mut self.data {
@@ -283,6 +295,7 @@ impl Column {
         }
     }
 
+    /// Restore zero or undefined contents without invalidating fixed-array views.
     pub fn reset(&mut self) {
         match &mut self.data {
             Data::Typed(values) => values.reset(0..values.len()),

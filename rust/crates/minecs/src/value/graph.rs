@@ -11,16 +11,24 @@ use std::rc::Rc;
 /// iteration order. Use [Value::object] to apply JavaScript index-key ordering.
 #[derive(Clone, Debug)]
 pub enum Node {
+    /// Elements in index order. A missing index holds Value::Hole.
     Array(Vec<Value>),
+    /// Enumerable property pairs in JS key order.
     Object(Vec<(String, Value)>),
+    /// Insertion-ordered entries, including object keys.
     Map(Vec<(Value, Value)>),
+    /// Insertion-ordered set elements.
     Set(Vec<Value>),
+    /// Milliseconds since the Unix epoch, or NaN for an invalid date.
     Date(f64),
+    /// An owned JS typed array or a live fixed-array view.
     Typed(TypedArray),
     /// Handwritten or generated native equivalent of `toJSON`. Source state
     /// is explicit so the graph still owns every edge, including cycles.
     Projected {
+        /// Explicit source data kept reachable for the lifetime of this projection.
         source: Value,
+        /// Native projection invoked where JS would call toJSON.
         to_json: fn(&Value) -> Result<Value>,
     },
 }
@@ -41,7 +49,7 @@ impl Node {
         }
     }
 
-    pub(super) fn visit_mut(&mut self, mut f: impl FnMut(&mut Value)) {
+    pub(crate) fn visit_mut(&mut self, mut f: impl FnMut(&mut Value)) {
         match self {
             Self::Array(values) | Self::Set(values) => values.iter_mut().for_each(f),
             Self::Object(pairs) => pairs.iter_mut().for_each(|(_, value)| f(value)),
@@ -68,6 +76,7 @@ struct Entry {
 pub struct Object(Rc<Entry>);
 
 impl Object {
+    /// Allocate a fresh identity for a node. Cloning the handle shares that identity.
     pub fn new(node: Node) -> Self {
         Self(Rc::new(Entry {
             node: RefCell::new(node),

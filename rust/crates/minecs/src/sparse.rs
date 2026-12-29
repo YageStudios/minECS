@@ -4,11 +4,13 @@ use std::cmp::Ordering;
 /// The all-ones id represents a missing slot in older serialized lists.
 #[derive(Clone, Debug, Default)]
 pub struct SparseSet {
+    /// Iteration order. Call `reindex` after reordering this list directly.
     pub dense: Vec<u32>,
     sparse: Vec<u32>,
 }
 
 impl SparseSet {
+    /// Reserve sparse slots without creating any dense members.
     pub fn new(size: usize) -> Self {
         Self {
             dense: Vec::new(),
@@ -16,11 +18,13 @@ impl SparseSet {
         }
     }
 
+    /// Resolve a live id, confirming the dense entry to reject stale sparse indices.
     pub fn index(&self, id: u32) -> Option<usize> {
         let at = *self.sparse.get(id as usize)? as usize;
         (self.dense.get(at) == Some(&id)).then_some(at)
     }
 
+    /// Test membership in constant time.
     pub fn has(&self, id: u32) -> bool {
         self.index(id).is_some()
     }
@@ -37,6 +41,7 @@ impl SparseSet {
         self.sparse[at] = index as u32;
     }
 
+    /// Append a new id. Return false for an existing member.
     pub fn add(&mut self, id: u32) -> bool {
         if self.has(id) {
             return false;
@@ -46,6 +51,7 @@ impl SparseSet {
         true
     }
 
+    /// Swap out a member and repair the index of the moved id.
     pub fn remove(&mut self, id: u32) -> bool {
         let Some(index) = self.index(id) else {
             return false;
@@ -57,23 +63,27 @@ impl SparseSet {
         true
     }
 
+    /// Stably reorder the dense list while preserving membership lookup.
     pub fn sort_by(&mut self, mut compare: impl FnMut(u32, u32) -> Ordering) {
         self.dense.sort_by(|a, b| compare(*a, *b));
         self.reindex();
     }
 
+    /// Repair the sparse index after directly permuting the dense list.
     pub fn reindex(&mut self) {
         for at in 0..self.dense.len() {
             self.set_index(self.dense[at], at);
         }
     }
 
+    /// Replace membership in the supplied order without depending on a saved sparse index.
     pub fn reset(&mut self, ids: &[u32]) {
         self.dense.clear();
         self.dense.extend_from_slice(ids);
         self.reindex();
     }
 
+    /// Restore a delta list in place, preserving unchanged indices.
     pub fn sync(&mut self, ids: &[u32]) {
         self.dense.truncate(ids.len());
         for (at, &id) in ids.iter().enumerate() {

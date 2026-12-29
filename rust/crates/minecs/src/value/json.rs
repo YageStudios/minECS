@@ -4,6 +4,7 @@ use serde_json::{Map, Value as Json};
 use std::collections::HashSet;
 
 impl Value {
+    /// Convert a JSON data tree to JS values, widening all numbers to f64.
     pub fn from_json(json: &Json) -> Self {
         match json {
             Json::Null => Self::Null,

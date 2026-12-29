@@ -15,21 +15,29 @@ use std::collections::{HashMap, HashSet};
 /// when looking up an object property, or `Hole` in a sparse array.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Value {
+    /// A present undefined value, also used for an unwritten dynamic slot.
     #[default]
     Undefined,
+    /// Explicit null, distinct from a missing property.
     Null,
+    /// Missing element of a sparse array, distinct from an explicit undefined element.
     Hole,
+    /// A JS boolean before physical storage conversion.
     Bool(bool),
+    /// IEEE 754 double, including non-finite values and signed zero.
     Number(f64),
+    /// Text with a valid Unicode scalar representation.
     String(String),
     /// UTF-16 with an unpaired surrogate. Valid strings use `String`.
     Wtf16(Vec<u16>),
     /// Decimal digits, with an optional leading minus sign. Not a JS number.
     BigInt(String),
+    /// Thread-local handle retaining JS reference identity.
     Object(Object),
 }
 
 impl Value {
+    /// Decode complete strings and preserve otherwise unrepresentable UTF-16 units.
     pub fn from_utf16(units: Vec<u16>) -> Self {
         match String::from_utf16(&units) {
             Ok(s) => Self::String(s),
@@ -37,6 +45,7 @@ impl Value {
         }
     }
 
+    /// Construct an ordered property bag with JS index ordering and last-write wins.
     pub fn object<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Self {
         // World snapshots supply thousands of integer keys, sometimes out
         // of order after swap-removal. Sort once instead of maintaining the
@@ -66,6 +75,7 @@ impl Value {
         Node::Object(indices).into()
     }
 
+    /// Create an array. Include Value::Hole explicitly to make it sparse.
     pub fn array(items: impl IntoIterator<Item = Value>) -> Self {
         Node::Array(items.into_iter().collect()).into()
     }

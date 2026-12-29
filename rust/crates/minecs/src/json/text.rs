@@ -195,6 +195,7 @@ impl Value {
         write_json(self, &mut out, &mut Default::default())?;
         Ok(out)
     }
+    /// Parse JSON text, retaining unpaired UTF-16 escapes in string values.
     pub fn parse_json(text: &str) -> Result<Self> {
         match serde_json::from_str(text) {
             Ok(json) => Ok(Self::from_json(&json)),
