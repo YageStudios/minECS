@@ -218,14 +218,27 @@ impl Schema {
         }
 
         let mut output = input.clone();
-        // Typed arrays are not JS Arrays. Convert only at the boundary of
-        // array schemas, without replacing the caller's original typed value.
-        for i in self.store_indices() {
+        let mut indices = self.store_indices();
+        while let Some(i) = indices.next() {
             let field = &self.fields[i];
             if self.is_component && field.name == "type" {
                 continue;
             }
-            let Some(Value::Object(object)) = output.get(&field.name) else {
+            let value = match output.get(&field.name) {
+                Some(value) => value,
+                None if output.same(input) => continue,
+                None => {
+                    // A callback can add a property to the original after the
+                    // shallow copy. An explicit undefined on the copy wins.
+                    let value = match input.get(&field.name) {
+                        None | Some(Value::Undefined) => continue,
+                        Some(value) => value,
+                    };
+                    output.set(&field.name, value.clone())?;
+                    value
+                }
+            };
+            let Value::Object(object) = value else {
                 continue;
             };
             if field.kind.is_array() {
@@ -234,7 +247,12 @@ impl Schema {
                         let Value::Object(original) = input else {
                             unreachable!()
                         };
+                        // copyOverrides starts again at the first store key.
+                        // A previous toJSON result may itself need projection
+                        // or conversion. Only the first typed array restarts.
                         output = original.read().clone().into();
+                        indices = self.store_indices();
+                        continue;
                     }
                     output.set(&field.name, Value::array(items.values()))?;
                     continue;

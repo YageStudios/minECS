@@ -1,0 +1,108 @@
+// Top-level overrides can keep aliases and run arbitrary callbacks. A JSON trace
+// cannot observe these caller-side effects. See minecs/tests/overrides.rs.
+import assert from "node:assert/strict";
+import { compileFunction } from "node:vm";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({
+  entryPoints: ["src/index.ts"],
+  platform: "node",
+  bundle: true,
+  write: false,
+  format: "cjs",
+});
+const reference = { exports: {} };
+compileFunction(outputFiles[0].text, ["module", "exports"])(reference, reference.exports);
+const { Component, Schema, type, defaultValue, addEntity, addComponent, hasComponent, createWorld } = reference.exports;
+
+class Probe extends Schema {}
+type("number")(Probe.prototype, "a");
+type(["number"])(Probe.prototype, "first");
+type(["number"])(Probe.prototype, "trigger");
+type("string")(Probe.prototype, "tail");
+type(["number"])(Probe.prototype, "last");
+type("number")(Probe.prototype, "bonus");
+defaultValue(13)(Probe.prototype, "bonus");
+type("string")(Probe.prototype, "present");
+type("string")(Probe.prototype, "added");
+type("string")(Probe.prototype, "explicit");
+defaultValue("empty")(Probe.prototype, "explicit");
+Component()(Probe);
+
+for (const mode of ["plain", "copy", "throw"]) {
+  const world = createWorld(4);
+  const eid = addEntity(world);
+  const events = [];
+  const project = (name, output) => ({
+    toJSON() {
+      events.push(name);
+      if (name === "inner" && mode === "throw") throw new Error("inside copy");
+      return output;
+    },
+  });
+  const inner = project("inner", 7);
+  const first = new Uint8Array([11]);
+  const trigger = mode === "plain" ? [2] : new Uint8Array([2]);
+  const tail = project("tail", "ok");
+  const last = mode === "plain" ? [3] : new Uint8Array([3]);
+  // Use reverse property order to distinguish store enumeration from bag enumeration.
+  const input = { last, tail, trigger, first: project("first", first), a: project("outer", inner) };
+  const add = () => addComponent(world, Probe, eid, input);
+  if (mode === "plain") {
+    assert.throws(add, (err) => err.error.message === "Invalid schema for component Probe on entity 0");
+    assert.deepEqual(events, ["outer", "first", "tail"]);
+    assert.equal(input.bonus, 13);
+    assert.equal(input.tail, "ok");
+  } else if (mode === "throw") {
+    assert.throws(add, /inside copy/);
+    assert.deepEqual(events, ["outer", "first", "inner"]);
+  } else {
+    add();
+    assert.deepEqual(events, ["outer", "first", "inner", "tail"]);
+    const row = world(Probe, eid);
+    assert.equal(row.a, 7);
+    assert.equal(row.bonus, 13);
+    assert.equal(row.tail, "ok");
+    assert.deepEqual(row.first, [11]);
+    assert.deepEqual(row.trigger, [2]);
+    assert.deepEqual(row.last, [3]);
+    assert.equal(row.explicit, "empty");
+  }
+  assert.equal(hasComponent(world, Probe, eid), mode === "copy");
+  assert.equal(input.a, inner);
+  assert.equal(input.first, first);
+  assert.equal(input.trigger, trigger);
+  assert.equal(input.last, last);
+  if (mode !== "plain") {
+    assert.equal(input.tail, tail);
+    assert.equal(Object.hasOwn(input, "bonus"), false);
+  }
+}
+
+// A copied own key wins even when undefined. A key missing at the time of
+// the copy can still be supplied through an alias by an earlier callback.
+const world = createWorld(4);
+const eid = addEntity(world);
+const input = {
+  trigger: new Uint8Array([2]),
+  tail: {
+    toJSON() {
+      input.last = new Uint8Array([3]);
+      input.present = "replaced";
+      input.added = "late";
+      input.explicit = "ignored";
+      return "ran";
+    },
+  },
+  present: "original",
+  explicit: undefined,
+};
+addComponent(world, Probe, eid, input);
+const row = world(Probe, eid);
+assert.deepEqual(row.last, [3]);
+assert.equal(row.present, "original");
+assert.equal(row.added, "late");
+assert.equal(row.explicit, "empty");
+assert.equal(input.present, "replaced");
+assert.equal(input.explicit, "ignored");
+assert.ok(input.last instanceof Uint8Array);

@@ -27,7 +27,7 @@
     "test:wasm": "node rust/wasm.mjs",
     "test:coverage:ts": "vitest run --coverage --coverage.include=\"src/**/*.ts\" --coverage.thresholds.lines=80",
     "test:coverage:rust": "node rust/coverage.mjs",
-    "test:parity": "tsc -p parity/tsconfig.json && node parity/characterize.mjs && node rust/crates/minecs/tests/schema-reference.mjs && node rust/crates/minecs/tests/wire_golden.mjs && node parity/check-harness.mjs && node parity/run.mjs",
+    "test:parity": "tsc -p parity/tsconfig.json && node parity/characterize.mjs && node parity/override-projection.mjs && node rust/crates/minecs/tests/schema-reference.mjs && node rust/crates/minecs/tests/wire_golden.mjs && node parity/check-harness.mjs && node parity/run.mjs",
     "test:legacy": "node parity/legacy.mjs && node parity/run.mjs --fixture parity/fixtures/yage-0.2.4.json",
     "test:parity:random": "node parity/run.mjs --random 16 --steps 500",
     "test:parity:lockstep": "node parity/run.mjs --extended --lockstep 2048",
