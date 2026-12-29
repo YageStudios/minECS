@@ -2,6 +2,22 @@
 
 Welcome to minECS, a fully serializable entity component system designed for type safety and efficient state management. Originally forked from bitECS, minECS utilizes schema classes to enhance the structure and reliability of your game's data.
 
+## Native Rust
+
+The [Rust workspace](rust/) runs the same ECS without a JavaScript host.
+Try the movement system with stable Rust from this checkout.
+
+```sh
+cargo run --locked --manifest-path rust/Cargo.toml -p minecs --example generated
+```
+
+For a game, see the [handwritten and generated examples](rust/GENERATED.md),
+[storage rules](rust/SCHEMA.md) and [architecture](ARCHITECTURE.md). The
+[API mapping](COMPATIBILITY.md) covers wire versions and platform differences.
+For development, run `npm ci` and `npm run test:parity`. See the
+[port checklist](PORTING.md) for verification commands and the
+[measurements](BENCHMARKS.md) for benchmark results.
+
 ## Defining Components
 
 In minECS, components are easily defined using the `Schema` class and the `@Component` decorator. These components automatically register when you import them into your project. Here are examples of how to define components for position and velocity:

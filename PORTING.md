@@ -7,7 +7,19 @@ The initial `npm test -- --run` under Node 26.15.1 / Vitest 4.0.18 passed all
 by source file. [Additional captures](parity/reports/characterization.json)
 pin callback, recycling, empty-query, residual and required-field behavior.
 
+The original `npm run lint` exits before checking TypeScript because ESLint
+9 requires a flat config. With `ESLINT_USE_FLAT_CONFIG=false` the existing
+config finds six errors across three unchanged files. Two unused imports
+(`simpleToBitecs`, `INDEX_IO`) each trigger two rules, and `System.ts`
+uses the broad `Function` type twice. `npm run lint:parity` checks the new
+harness separately. The original test and benchmark sources remain intact.
+
 ## Public surface and internals
+
+The [export map](COMPATIBILITY.md) gives the callable Rust equivalent and
+the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
+[schema guide](rust/SCHEMA.md), [wire spec](rust/WIRE.md) and
+[native worker guide](rust/WORKER.md) cover implementation details.
 
 - [x] Audit downstream code and versions, capture baseline, preserve TS
 - [x] Component, type, defaultValue, nullable, required, Schema, PrimitiveType,
@@ -32,15 +44,32 @@ pin callback, recycling, empty-query, residual and required-field behavior.
   [generated](rust/crates/minecs/examples/generated.rs) and
   [handwritten](rust/crates/minecs/examples/handwritten.rs) examples
 
+## Measured optimizations
+
+- [x] Capture the pre-optimization runtime at `3d0ac1f`. Keep the dynamic
+  `addPosition` and `addTwo` path independent of the generated benchmarks.
+- [x] Generate constructors and typed field bindings from schemas. Compile
+  and exercise movement, packed numbers, dynamic fallbacks and validation.
+- [x] Reuse validated fields in physical order and measure allocation
+  counts for short property names. Check duplicate keys and JS order.
+- [x] Compare sparse and dense layouts for four million dynamic slots.
+  See [measurements and rejected layouts](rust/DYNAMIC.md).
+- [x] Compare across the 65,536 boundary through the full sparse, dense,
+  empty, repopulated and recycled sequence. Check aliases, reset and deltas.
+- [x] Repeat four-million-entity snapshot and delta exchange after integration.
+- [x] Publish [matched full workload measurements and allocation profiles](BENCHMARKS.md).
+
 ## Verification
 
 - [x] [Suite mapping](parity/reports/test-map.md) for all 39 baseline suites and
   the opt-in stress test. Related cases share native tests or operation traces.
 - [x] Shared operation runner, symbolic ids, tagged numbers, shrinking and reproduction
 - [x] Four-way snapshot and delta tests, long simulations and randomized stress
-- [ ] Equivalent warmed benchmarks including 350 components and four million entities
-- [ ] CI, coverage, debug, release, fmt, clippy, wasm, final TS baseline
-- [ ] Architecture, mapping, compatibility and measurements
+- [x] Equivalent warmed benchmarks including 350 components and four million entities
+- [x] [Continuous integration](.github/workflows/compatibility.yml) for both
+  runtimes, strict analysis of the port, cross-language captures and coverage
+- [x] Final debug, release, coverage, format, lint, WebAssembly and TS baseline
+- [x] Architecture, mapping, compatibility and measurements
 
 ## Behavior found by replay
 
@@ -57,4 +86,133 @@ pin callback, recycling, empty-query, residual and required-field behavior.
 - [x] Keep TypeScript's bit collision after reloading exactly 31 components in JSON.
 - [x] Rerun removal hooks only when cleanup causes a query join or rejoin.
 - [x] Check frame arithmetic, including JavaScript's safe integer boundary.
+- [x] Reject writes to unspecified fields and keep out-of-range dynamic
+  properties distinct from ignored typed writes.
+- [x] Match f64 shadow comparisons for multiple consumers and duplicate dirty ids.
+- [x] Check narrow typed aliasing, explicit destruction and hook-only batches.
+- [x] Keep renderer queries read-only between steps, including manual
+  renderers and missing component errors on live ids.
 - [ ] Re-run the complete matrix on the final tree and verify the distributable patch.
+
+## Build and verify
+
+Use stable Rust and Node 26.15.1 from the repository root. The core builds
+using Cargo alone. The npm commands that launch Cargo are conveniences.
+The legacy test reads the local Git objects for tag `v0.2.4`, so use a clone
+with that history. A shallow checkout can still replay the captured files.
+
+```sh
+npm ci
+npm run tsc
+npm run test:ts
+npm run build:rust
+npm run test:rust
+npm run test:rust:release
+npm run lint:parity
+npm run test:parity
+npm run test:legacy
+```
+
+For a shorter edit cycle, target a native suite or one
+[operation trace](parity/README.md). Run the complete matrix before release.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p minecs --test wire
+node parity/run.mjs --fixture parity/fixtures/movement.json
+npm run test:parity -- --seed 0 --steps 500
+npm run test:parity:random
+npm run test:parity:extended
+npm run test:rust:extended
+PARITY_SEEDS=500 npm run test:ts -- test/parity/fuzz.test.ts --testTimeout=0
+node parity/run.mjs --extended --fixture "$(node parity/generators/dynamic-density.mjs 65537)"
+npm run test:stress:rust
+NODE_OPTIONS=--max-old-space-size=8192 npm run stress
+npm run test:stress:parity
+npm run bench:compare
+```
+
+The stress tests require several GiB of memory. Use
+`MINECS_STRESS_N=4096 npm run test:stress:parity` for a smaller exchange.
+The original Vitest benchmarks write their own text files in the root.
+Use a fresh checkout or preserve local measurement files when running them.
+
+```sh
+rustup component add clippy rustfmt llvm-tools-preview
+rustup target add wasm32-unknown-unknown
+(
+  cd rust
+  cargo fmt --check
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test --workspace
+  cargo test --workspace --release
+  cargo test --workspace --release -- --ignored --nocapture
+  cargo build --release -p minecs --target wasm32-unknown-unknown
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+  cargo run --locked -p minecs --example generated
+  cargo run --locked -p minecs --example handwritten
+)
+npm run test:wasm
+npm run test:coverage:rust
+npm run test:ts -- --coverage --coverage.include='src/**/*.ts'
+```
+
+Regenerate only from the source of truth, then review the diff. Native
+bindings come from [the component descriptors](rust/GENERATED.md).
+Only the TypeScript runner creates expected observations.
+
+```sh
+cargo run --locked --manifest-path rust/Cargo.toml -p minecs-codegen --example regenerate
+npm run parity:record
+git diff --exit-code -- parity/reference parity/reports/characterization.json rust/crates
+```
+
+## Verification record
+
+Run locally on Linux x86-64, Node 26.15.1, rustc 1.97.0, runtime revision
+`6ba85e3`. The baseline [test inventory](parity/reports/baseline.json)
+includes every expanded test name. The [suite map](parity/reports/test-map.md)
+records the corresponding native tests, benchmarks, fixtures and
+language-specific adaptations. Counts differ because many native tests
+loop over modes, component kinds, capacities and seeds.
+
+| Check | Result |
+| --- | --- |
+| Clean npm install, build, TypeScript type check | Passed. The original 829 enabled cases passed again. The skipped stress case passed separately at 4,000,000 entities. |
+| Rust workspace | 250 passed in debug and 250 in release, including doc tests. The five opt-in profiles also passed in release. |
+| Coverage | TypeScript `src/` lines 97.14%. Rust LLVM lines 97.53% runtime, 94.29% generator, 88.08% replay adapter, 96.21% combined. CI checks the 80% floor separately per crate. |
+| Static checks | Rust formatting, Clippy with warnings denied, rustdoc with warnings denied, strict harness lint and type checking passed. See the original lint issue above. |
+| Handwritten and generated examples | Passed natively and as `wasm32-unknown-unknown` programs with zero host imports. Regeneration left the bindings unchanged. |
+| Fixtures | 37 checked-in traces with 1,226 operations. Tests compare the live TypeScript reference, captured output and Rust results. |
+| Default parity | 2,130 operations, 42 traces, 168 cross-loads each way. |
+| Random replay and reproduction | 12,114 operations in 16 traces, 970 cross-loads each way. Seed 0 alone reproduced 750 operations and 73 cross-loads each way. |
+| Legacy migration | 31 operations, five cross-loads each way. Verified the tagged 0.2.4 producer, incremental packets, hash and rejection of v6 by the legacy reader. |
+| Stress exchange | Full 184,055,096 bytes, delta 71,994,204 bytes, restored 184,045,096 bytes, identical in all four directions. See [record](parity/reports/stress-exchange.txt). |
+| Extended replay | 82,989 operations, 110 traces, 4,327 cross-loads each way. Includes 64 random traces, eight three-world traces and a 25,000-frame simulation. |
+| High-density dynamic storage | Sparse, dense, cleared and reused storage with 65,537 slots passed 34 observations and five transfers each way. |
+| Seeded lockstep suites | 500 seeds in both the TypeScript fuzz suite (8 cases) and Rust reference suite (30 cases including the fuzz tests). |
+| Long replay | Seed 1,856, 256 random traces, 16 three-world traces and 100,000 frames. Passed 541,019 operations and 33,136 cross-loads each way. |
+| Packaging | npm dry run retained both JS and declaration outputs and excluded native sources and test reports. |
+
+To repeat the long replay or the larger run used during development, run
+these commands. The second also passed on the preceding build with
+648,667 operations and 34,693 cross-loads each way.
+
+```sh
+node parity/run.mjs --extended --seed 1856 --random 256 --steps 1000 --multi-world 16 --frames 100000
+node parity/run.mjs --extended --seed 832 --random 1024 --steps 250 --multi-world 32 --frames 200000
+```
+
+## Integration boundaries
+
+- [Yage](COMPATIBILITY.md#yage-integration) pins minECS 0.2.4. A v5 peer
+  cannot read the v6 writer in either current runtime. Upgrade the readers
+  before switching the producer. The engine-specific tests exercise its
+  access, scheduling, ownership cleanup, restore and hash conventions.
+  A complete Yage game build remains separate.
+- [Language and platform adaptations](COMPATIBILITY.md#boundaries)
+  include explicit registries and lifecycle methods, UTF-8 keys and
+  native worker publication boundaries. Browser shared buffers require
+  host support. Console SDK integration and the full TypeScript compiler
+  are outside this port.
+- CI is configured in the repository. Verification here was local.
+  Timing results apply to the [measured workloads](BENCHMARKS.md).

@@ -30,3 +30,8 @@ vite.config.js.timestamp*
 rust/
 parity/
 .github/
+AGENTS.md
+ARCHITECTURE.md
+BENCHMARKS.md
+COMPATIBILITY.md
+PORTING.md
