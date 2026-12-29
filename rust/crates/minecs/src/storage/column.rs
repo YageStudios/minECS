@@ -1,17 +1,15 @@
+mod dynamic;
+
 use super::{NumericType, TypedArray};
 use crate::value::UNDEFINED_NUMBER;
 use crate::{FieldType, Node, Object, Result, Value};
+use dynamic::DynamicSlots;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 enum Data {
     Typed(TypedArray),
-    Dynamic {
-        slots: Vec<Value>,
-        // JS auxiliary arrays can hold properties beyond the world size.
-        // A stray id must not force a dense allocation through that index.
-        extra: Vec<(u32, Value)>,
-    },
+    Dynamic(DynamicSlots),
 }
 
 /// A single physical property column. A fixed array of width n occupies
@@ -43,10 +41,7 @@ impl Column {
                 return Err("minECS - component column is too large".into());
             }
             return Ok(Self {
-                data: Data::Dynamic {
-                    slots: vec![Value::Undefined; capacity],
-                    extra: Vec::new(),
-                },
+                data: Data::Dynamic(DynamicSlots::new(capacity)),
                 length: 0,
                 fixed: false,
                 boolean: false,
@@ -85,7 +80,7 @@ impl Column {
     /// Number of entity slots, independent of the number of elements in a fixed array.
     pub fn capacity(&self) -> usize {
         match &self.data {
-            Data::Dynamic { slots, .. } => slots.len(),
+            Data::Dynamic(slots) => slots.capacity(),
             Data::Typed(values) => values.len() / self.length,
         }
     }
@@ -99,7 +94,7 @@ impl Column {
     pub fn typed_data(&self) -> Option<&TypedArray> {
         match &self.data {
             Data::Typed(values) => Some(values),
-            Data::Dynamic { .. } => None,
+            Data::Dynamic(_) => None,
         }
     }
 
@@ -131,10 +126,7 @@ impl Column {
     pub fn zero_like(&self) -> Self {
         let data = match &self.data {
             Data::Typed(v) => Data::Typed(TypedArray::new(v.kind(), v.len())),
-            Data::Dynamic { slots, .. } => Data::Dynamic {
-                slots: vec![Value::Undefined; slots.len()],
-                extra: Vec::new(),
-            },
+            Data::Dynamic(slots) => Data::Dynamic(DynamicSlots::new(slots.capacity())),
         };
         Self {
             data,
@@ -144,17 +136,17 @@ impl Column {
     }
 
     /// Borrow a dynamic cell, including an explicitly assigned out-of-range property.
+    #[inline]
     pub fn raw(&self, eid: u32) -> Option<&Value> {
         match &self.data {
-            Data::Dynamic { slots, extra } => slots
-                .get(eid as usize)
-                .or_else(|| extra.iter().find(|(id, _)| *id == eid).map(|(_, v)| v)),
+            Data::Dynamic(slots) => slots.get(eid),
             Data::Typed(_) => None,
         }
     }
 
     /// Accessor reads of a fixed field return the same live typed view for
     /// that entity. No per-entity object is created until a view is requested.
+    #[inline]
     pub fn read_live(&mut self, eid: u32) -> Value {
         if !self.fixed || eid as usize >= self.capacity() {
             return self.read(eid);
@@ -177,16 +169,20 @@ impl Column {
     }
 
     /// Fixed arrays are independent copies in raw reads and JSON payloads.
+    #[inline]
     pub fn read(&self, eid: u32) -> Value {
-        if eid as usize >= self.capacity() {
-            return if self.boolean {
-                Value::Bool(false)
-            } else {
-                self.raw(eid).cloned().unwrap_or_default()
-            };
-        }
         match &self.data {
-            Data::Dynamic { slots, .. } => slots[eid as usize].clone(),
+            Data::Dynamic(slots) => match slots.get(eid) {
+                Some(value) => value.clone(),
+                None => Value::Undefined,
+            },
+            Data::Typed(values) if eid as usize >= values.len() / self.length => {
+                if self.boolean {
+                    Value::Bool(false)
+                } else {
+                    Value::Undefined
+                }
+            }
             Data::Typed(values) if self.fixed => {
                 let start = eid as usize * self.length;
                 Node::Typed(values.copy_range(start..start + self.length)).into()
@@ -254,19 +250,13 @@ impl Column {
     /// Direct store assignment, used by addComponent and binary loading.
     pub fn replace(&mut self, eid: u32, value: Value) -> Result<()> {
         let i = eid as usize;
-        if i >= self.capacity() {
-            if let Data::Dynamic { extra, .. } = &mut self.data {
-                if let Some((_, v)) = extra.iter_mut().find(|(id, _)| *id == eid) {
-                    *v = value;
-                } else {
-                    extra.push((eid, value));
-                }
-            } else if self.fixed {
-                return Err("Cannot read properties of undefined (reading 'set')".into());
-            }
-            return Ok(());
-        }
         match &mut self.data {
+            Data::Dynamic(slots) => slots.put(eid, value),
+            Data::Typed(items) if i >= items.len() / self.length => {
+                if self.fixed {
+                    return Err("Cannot read properties of undefined (reading 'set')".into());
+                }
+            }
             Data::Typed(items) if self.fixed => {
                 let updates = array_values(&value, self.length)?;
                 let start = i * self.length;
@@ -275,7 +265,6 @@ impl Column {
                 }
             }
             Data::Typed(items) => items.set(i, &value)?,
-            Data::Dynamic { slots, .. } => slots[i] = value,
         }
         Ok(())
     }
@@ -335,7 +324,7 @@ impl Column {
         }
         match &self.data {
             Data::Typed(values) => values.number(eid as usize * self.length + index),
-            Data::Dynamic { .. } => f64::NAN,
+            Data::Dynamic(_) => f64::NAN,
         }
     }
 
@@ -353,18 +342,13 @@ impl Column {
     /// Clear an allocated row, retaining any outstanding fixed-array view.
     pub fn reset_for(&mut self, eid: u32) {
         let i = eid as usize;
-        if i >= self.capacity() {
-            if let Data::Dynamic { extra, .. } = &mut self.data {
-                extra.retain(|(id, _)| *id != eid);
-            }
-            return;
-        }
         match &mut self.data {
-            Data::Typed(values) => {
+            Data::Dynamic(slots) => slots.reset_for(eid),
+            Data::Typed(values) if i < values.len() / self.length => {
                 let start = i * self.length;
                 values.reset(start..start + self.length);
             }
-            Data::Dynamic { slots, .. } => slots[i] = Value::Undefined,
+            Data::Typed(_) => {}
         }
     }
 
@@ -372,10 +356,7 @@ impl Column {
     pub fn reset(&mut self) {
         match &mut self.data {
             Data::Typed(values) => values.reset(0..values.len()),
-            Data::Dynamic { slots, extra } => {
-                slots.fill(Value::Undefined);
-                extra.clear();
-            }
+            Data::Dynamic(slots) => slots.reset(),
         }
     }
 
@@ -385,16 +366,7 @@ impl Column {
         self.views.clear();
         match &mut self.data {
             Data::Typed(values) => values.resize(capacity * self.length),
-            Data::Dynamic { slots, extra } => {
-                slots.resize(capacity, Value::Undefined);
-                extra.retain_mut(|(id, v)| {
-                    if let Some(slot) = slots.get_mut(*id as usize) {
-                        *slot = std::mem::take(v);
-                        return false;
-                    }
-                    true
-                });
-            }
+            Data::Dynamic(slots) => slots.resize(capacity),
         }
     }
 }
