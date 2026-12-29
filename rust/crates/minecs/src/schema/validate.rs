@@ -1,5 +1,5 @@
 use super::{Field, FieldType, Schema, TypeProperty};
-use crate::{Node, Result, Value};
+use crate::{Node, PropertyIntegrity, Result, Value};
 
 impl FieldType {
     fn accepts_each<'a>(&self, items: impl Iterator<Item = &'a Value>) -> bool {
@@ -114,13 +114,22 @@ impl Schema {
         }
         let mut changed = false;
         for field in self.declared_fields() {
-            if field.default.is_some()
-                && matches!(value.get(&field.name), None | Some(Value::Undefined))
-            {
-                if let Some(default) = field.default_copy()? {
-                    value.set(&field.name, default)?;
-                    changed = true;
-                }
+            if field.default.is_none() {
+                continue;
+            }
+            // Ajv's non-strict default writes skip unwritable properties.
+            // Later writable undefined keys can still change on a sealed bag.
+            let writable = match value.get(&field.name) {
+                None => object.integrity().is_none(),
+                Some(Value::Undefined) => object.integrity() != Some(PropertyIntegrity::Frozen),
+                Some(_) => false,
+            };
+            if !writable {
+                continue;
+            }
+            if let Some(default) = field.default_copy()? {
+                value.set(&field.name, default)?;
+                changed = true;
             }
         }
 
@@ -196,7 +205,7 @@ impl Schema {
     }
 
     pub(crate) fn prepare_overrides(&self, input: &Value) -> Result<Option<Value>> {
-        match input {
+        let original = match input {
             Value::Object(object) => match &*object.read() {
                 Node::Object(fields) if !fields.is_empty() => {
                     if fields
@@ -205,6 +214,7 @@ impl Schema {
                     {
                         return Ok(Some(input.clone()));
                     }
+                    object
                 }
                 Node::Array(v) if v.iter().any(|item| !matches!(item, Value::Hole)) => {
                     return Ok(Some(input.clone()));
@@ -215,7 +225,7 @@ impl Schema {
             Value::String(s) if !s.is_empty() => return Ok(Some(input.clone())),
             Value::Wtf16(units) if !units.is_empty() => return Ok(Some(input.clone())),
             _ => return Ok(None),
-        }
+        };
 
         let mut output = input.clone();
         let mut indices = self.store_indices();
@@ -241,22 +251,22 @@ impl Schema {
             let Value::Object(object) = value else {
                 continue;
             };
-            if field.kind.is_array() {
-                if let Node::Typed(items) = &*object.read() {
-                    if output.same(input) {
-                        let Value::Object(original) = input else {
-                            unreachable!()
-                        };
-                        // copyOverrides starts again at the first store key.
-                        // A previous toJSON result may itself need projection
-                        // or conversion. Only the first typed array restarts.
-                        output = original.read().clone().into();
-                        indices = self.store_indices();
-                        continue;
-                    }
+            let copy = match &*object.read() {
+                Node::Typed(items) if field.kind.is_array() && !output.same(input) => {
                     output.set(&field.name, Value::array(items.values()))?;
                     continue;
                 }
+                Node::Typed(_) => field.kind.is_array(),
+                Node::Projected { .. } | Node::Date(_) => original.integrity().is_some(),
+                _ => false,
+            };
+            if copy && output.same(input) {
+                // copyOverrides restarts in store order, including any
+                // earlier projection results. A protected bag copies
+                // before its first projection.
+                output = original.read().clone().into();
+                indices = self.store_indices();
+                continue;
             }
             if let Some(projected) = Value::Object(object).projection()? {
                 output.set(&field.name, projected)?;

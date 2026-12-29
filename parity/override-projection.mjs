@@ -106,3 +106,47 @@ assert.equal(row.explicit, "empty");
 assert.equal(input.present, "replaced");
 assert.equal(input.explicit, "ignored");
 assert.ok(input.last instanceof Uint8Array);
+
+// A projection on a protected bag happens on the private copy. The typed
+// field later in store order must not make the first callback run twice.
+for (const protect of [Object.freeze, Object.seal, Object.preventExtensions]) {
+  const game = createWorld(1);
+  const id = addEntity(game);
+  const events = [];
+  const source = {
+    toJSON() {
+      events.push("project");
+      return 7;
+    },
+  };
+  const trigger = new Uint8Array([2]);
+  const input = protect({ a: source, trigger, bonus: undefined });
+  addComponent(game, Probe, id, input);
+  assert.deepEqual(events, ["project"]);
+  assert.equal(input.a, source);
+  assert.equal(input.trigger, trigger);
+  assert.equal(input.bonus, undefined);
+  const row = game(Probe, id);
+  assert.equal(row.a, 7);
+  assert.equal(row.bonus, 13);
+  assert.deepEqual(row.trigger, [2]);
+  assert.throws(
+    () => {
+      input.newField = 8;
+    },
+    { message: "Cannot add property newField, object is not extensible" },
+  );
+  if (protect === Object.freeze) {
+    assert.throws(
+      () => {
+        input.a = 8;
+      },
+      { message: "Cannot assign to read only property 'a' of object '#<Object>'" },
+    );
+  } else {
+    input.a = 8;
+    assert.equal(input.a, 8);
+  }
+  assert.equal(Reflect.deleteProperty(input, "a"), protect === Object.preventExtensions);
+  assert.equal(Reflect.deleteProperty(input, "missing"), true);
+}

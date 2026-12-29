@@ -65,9 +65,37 @@ impl Node {
     }
 }
 
+/// Restrictions on own data properties of an ordinary JavaScript object.
+/// They are shallow and do not travel with serialized field values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PropertyIntegrity {
+    /// Object.preventExtensions permits updates and deletions of existing keys.
+    NonExtensible,
+    /// Object.seal retains write access but blocks additions and deletions.
+    Sealed,
+    /// Object.freeze also protects existing values from assignment.
+    Frozen,
+}
+
+impl Value {
+    /// Restrict the data properties of an ordinary property bag through all
+    /// aliases. Reapplying a weaker restriction leaves the stronger one intact.
+    pub fn restrict_properties(&self, level: PropertyIntegrity) -> Result<()> {
+        if let Self::Object(object) = self {
+            if matches!(&*object.read(), Node::Object(_)) {
+                let integrity = &object.0.integrity;
+                integrity.set(integrity.get().max(Some(level)));
+                return Ok(());
+            }
+        }
+        Err("minECS - property restrictions require a plain object".into())
+    }
+}
+
 struct Entry {
     node: RefCell<Node>,
     cyclic: Cell<bool>,
+    integrity: Cell<Option<PropertyIntegrity>>,
 }
 
 /// A shared JS object. Cloning a handle preserves identity. Only dynamic
@@ -81,6 +109,7 @@ impl Object {
         Self(Rc::new(Entry {
             node: RefCell::new(node),
             cyclic: Cell::new(false),
+            integrity: Cell::new(None),
         }))
     }
 
@@ -94,7 +123,14 @@ impl Object {
         self.0.node.borrow()
     }
 
-    /// Borrow the node exclusively. Do not borrow it twice through aliases.
+    /// Read the shared property restrictions, if any.
+    pub fn integrity(&self) -> Option<PropertyIntegrity> {
+        self.0.integrity.get()
+    }
+
+    /// Borrow the raw node exclusively. This bypasses property restrictions.
+    /// Use [Value::set] or [Value::delete] to perform JavaScript writes.
+    /// Do not borrow the node twice through aliases.
     pub fn write(&self) -> ObjectMut<'_> {
         ObjectMut {
             parent: self,

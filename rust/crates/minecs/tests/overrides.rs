@@ -268,3 +268,95 @@ fn copy_picks_up_later_alias_writes_only_for_previously_missing_keys() -> Result
     assert_eq!(input.get("last").unwrap().try_to_json()?, json!({"0":3}));
     Ok(())
 }
+
+#[test]
+fn protected_overrides_project_once_on_the_copy_and_keep_restrictions_on_aliases() -> Result<()> {
+    use PropertyIntegrity::*;
+    for level in [NonExtensible, Sealed, Frozen] {
+        let mut world = projection_world()?;
+        let events = Value::array([]);
+        let source = Value::from(Node::Projected {
+            source: events.clone(),
+            to_json: |events| {
+                let index = events.get("length").unwrap().to_number()?;
+                events.set(&index.to_string(), "project".into())?;
+                Ok(7.into())
+            },
+        });
+        let typed = Value::from(Node::Typed(TypedArray::U8(vec![2])));
+        let input = Value::object([
+            ("a", source.clone()),
+            ("trigger", typed.clone()),
+            ("bonus", Value::Undefined),
+        ]);
+        let alias = input.clone();
+        input.restrict_properties(level)?;
+        alias.restrict_properties(NonExtensible)?;
+        world.add_component(0, 0, &input, true)?;
+        assert_eq!(events.try_to_json()?, json!(["project"]));
+        assert_eq!(alias.get("a"), Some(source));
+        assert_eq!(input.get("trigger"), Some(typed));
+        assert_eq!(input.get("bonus"), Some(Value::Undefined));
+        let row = world.accessor(0, 0)?;
+        assert_eq!(row.read_named(&mut world, "a")?, 7.into());
+        assert_eq!(row.read_named(&mut world, "bonus")?, 13.into());
+        assert_eq!(
+            row.read_named(&mut world, "trigger")?.try_to_json()?,
+            json!([2])
+        );
+        assert_eq!(
+            alias.set("newField", 8.into()).unwrap_err(),
+            "Cannot add property newField, object is not extensible"
+        );
+        if level == Frozen {
+            assert_eq!(
+                alias.set("a", 8.into()).unwrap_err(),
+                "Cannot assign to read only property 'a' of object '#<Object>'"
+            );
+        } else {
+            alias.set("a", 8.into())?;
+            assert_eq!(input.get("a"), Some(8.into()));
+        }
+        assert_eq!(alias.delete("a"), level == NonExtensible);
+        assert!(input.delete("missing"));
+        assert_eq!(input.get("a").is_none(), level == NonExtensible);
+    }
+    Ok(())
+}
+
+#[test]
+fn sealed_keys_accept_defaults_but_frozen_inputs_require_a_shallow_copy() -> Result<()> {
+    use PropertyIntegrity::*;
+    let mut world = world(
+        Schema::new("Row")
+            .field(Field::new("x", FieldType::Number).default_value(1))
+            .field(Field::new("y", FieldType::Number).default_value(2))
+            .field(Field::new("meta", child())),
+    )?;
+    for (id, level) in [Frozen, Sealed, NonExtensible].into_iter().enumerate() {
+        let eid = if id == 0 { 0 } else { world.add_entity()? };
+        let meta = Value::object([("id", 1.into())]);
+        let input = Value::object([("meta", meta.clone()), ("y", Value::Undefined)]);
+        input.restrict_properties(level)?;
+        world.add_component(0, eid, &input, true)?;
+        assert_eq!(world.number(0, eid, 0), 1.);
+        assert_eq!(world.number(0, eid, 1), 2.);
+        assert_eq!(input.get("x"), None);
+        assert_eq!(
+            input.get("y"),
+            Some(if level == Frozen {
+                Value::Undefined
+            } else {
+                2.into()
+            })
+        );
+        assert_eq!(world.read(0, eid, 2)?, meta);
+        assert_eq!(meta.get("label"), Some("inner".into()));
+        let independent = input.deep_clone();
+        independent.set("x", 4.into())?;
+        assert_eq!(input.get("x"), None);
+    }
+    assert!(Value::array([]).restrict_properties(Frozen).is_err());
+    assert!(Value::Null.restrict_properties(Sealed).is_err());
+    Ok(())
+}

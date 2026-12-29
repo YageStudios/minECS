@@ -2,7 +2,7 @@ use crate::{
     component_ids, generated, string,
     values::{Encoder, decode},
 };
-use minecs::{FieldType, Result, Value, World};
+use minecs::{FieldType, PropertyIntegrity, Result, Value, World};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
@@ -202,6 +202,14 @@ pub fn apply(
                 "hasComponent" => return Ok(json!(world.has_component(cid, eid))),
                 "addComponent" => {
                     let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
+                    if let Some(level) = op.get("integrity") {
+                        data.restrict_properties(match level.as_str() {
+                            Some("frozen") => PropertyIntegrity::Frozen,
+                            Some("sealed") => PropertyIntegrity::Sealed,
+                            Some("nonextensible") => PropertyIntegrity::NonExtensible,
+                            _ => return Err("unknown property integrity".into()),
+                        })?;
+                    }
                     let reset = op["reset"] != false;
                     let required = op["requireBinding"] == true;
                     let outcome = if required || op["generated"] == true {

@@ -159,7 +159,20 @@ impl Store {
                     return Ok(row);
                 }
             }
-            schema.validate_properties(input).map_err(|_| invalid())?;
+            if schema.validate_properties(input).is_err() {
+                // A protected bag can reject a required default. As in
+                // addComponent, retry on a plain shallow copy so retained
+                // children still observe nested default writes.
+                let Value::Object(original) = input else {
+                    return Err(invalid());
+                };
+                if original.integrity().is_none() {
+                    return Err(invalid());
+                }
+                let copy = original.read().clone().into();
+                schema.validate(&copy).map_err(|_| invalid())?;
+                return Ok(Prepared::Overrides(copy));
+            }
         } else if self.defaults.is_none() {
             return Err(invalid());
         }

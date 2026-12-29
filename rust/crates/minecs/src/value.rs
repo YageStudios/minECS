@@ -9,7 +9,7 @@ use property::{ordered_properties, set_property};
 mod json;
 mod number;
 
-pub use graph::{Node, Object, ObjectMut};
+pub use graph::{Node, Object, ObjectMut, PropertyIntegrity};
 pub(crate) use number::{UNDEFINED_NUMBER, js_number};
 pub use number::{to_int32, to_uint32};
 
@@ -137,6 +137,19 @@ impl Value {
         // Coercion can read this same object through a nested reference.
         // Finish it before borrowing the destination exclusively.
         let numeric = match &*object.read() {
+            Node::Object(entries) if object.integrity().is_some() => {
+                if !entries.iter().any(|(k, _)| k == key) {
+                    return Err(format!(
+                        "Cannot add property {key}, object is not extensible"
+                    ));
+                }
+                if object.integrity() == Some(PropertyIntegrity::Frozen) {
+                    return Err(format!(
+                        "Cannot assign to read only property '{key}' of object '#<Object>'"
+                    ));
+                }
+                false
+            }
             Node::Typed(_) if key == "length" => {
                 return Err(
                     "Cannot set property length of [object Object] which has only a getter".into(),
@@ -184,6 +197,9 @@ impl Value {
         };
         match &mut *object.write() {
             Node::Object(entries) => {
+                if object.integrity() >= Some(PropertyIntegrity::Sealed) {
+                    return !entries.iter().any(|(k, _)| k == key);
+                }
                 entries.retain(|(k, _)| k != key);
                 true
             }
