@@ -169,9 +169,15 @@ impl World {
                 if new {
                     // TS loads the defaults *before* writing payload fields.
                     // This can reject a required field despite its presence below.
-                    c.store
-                        .add(&self.schemas[cid], eid, &Value::Undefined, true)?;
+                    let schema = &self.schemas[cid];
+                    let defaults = c.store.prepare(schema, eid, &Value::Undefined)?;
+                    // A later load error preserves dirty marks for earlier rows.
+                    for field in 0..c.store.columns.len() {
+                        self.tracking.mark(cid, field, eid);
+                    }
+                    c.store.write_prepared(schema, eid, defaults, true)?;
                     self.masks[c.generation][eid as usize] |= c.bitflag;
+                    self.tracking.mark_mask(eid);
                 }
                 for (key, value) in entries(&data)? {
                     let field = self.schemas[cid]
@@ -196,7 +202,6 @@ impl World {
         let h = header(value)?;
         self.apply_header(&h, false)?;
         self.received = None;
-        self.tracking.resync();
         let mut memo = HashMap::new();
         self.load_rows(&required(value, "entities")?, true, &mut memo)?;
         if let Some(residual) = value.get("residual") {
@@ -223,6 +228,7 @@ impl World {
         if rebuild {
             self.rebuild_query_links()?;
         }
+        self.tracking.resync();
         Ok(())
     }
 }
