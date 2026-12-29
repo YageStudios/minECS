@@ -133,6 +133,21 @@ export function runner() {
         const schema = component(op.component);
         const eid = id(op.entity);
         const data = decode(op.data);
+        switch (op.integrity) {
+          case "frozen":
+            Object.freeze(data);
+            break;
+          case "sealed":
+            Object.seal(data);
+            break;
+          case "nonextensible":
+            Object.preventExtensions(data);
+            break;
+          case undefined:
+            break;
+          default:
+            throw new Error("unknown property integrity");
+        }
         try {
           addComponent(w, schema, eid, data, op.reset);
         } finally {
