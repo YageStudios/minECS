@@ -65,7 +65,7 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `get`, `getIndex`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed operations take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
 | `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
 | `setFrame` | Set the world frame to `value`, including fractional or [exceptional numbers](fixtures/frame-boundaries.json). |
-| `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem` | Manual execution accepts the system `name`. |
+| `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem`, `destroySystem` | Manual execution and explicit destruction accept the system `name`. Use [hooks](fixtures/hooks-only.json) to exercise a class without a per-entity method. |
 | `snapshot` | Whole world by default, or supply `entity` and optionally `component`. |
 | `hashWorldState` | Save a downstream state hash `as` a name. Use `sameAs` to check equality with a prior hash. |
 | `serializeWorld`, `deserializeWorld` | Save `as` a name and load `from` it. Modes are `binary` (default), `view`, `base64`, `json` (in-memory graph), `jsonText` (exact JSON.stringify text). `sameAs` compares another saved output. |

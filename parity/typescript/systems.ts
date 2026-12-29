@@ -34,7 +34,7 @@ export interface SystemSpec {
   frameMod?: number;
   frameModOffset?: number;
   runEmpty?: boolean;
-  implementation?: "movement" | "owned";
+  implementation?: "movement" | "owned" | "hooks";
   onRun?: Action[];
   onInit?: Action[];
   onCleanup?: Action[];
@@ -122,6 +122,8 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       }
     },
   }[name];
+  // An absent run method leaves pending removals untouched on a manual batch.
+  if (spec.implementation === "hooks") Reflect.deleteProperty(S.prototype, "run");
   System(spec.category ?? 0, ...components.map(component))(S);
   return S;
 }

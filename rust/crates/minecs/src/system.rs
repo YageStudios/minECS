@@ -22,6 +22,8 @@ pub trait System: Any {
         Ok(())
     }
     /// Override for batch work. Use World::run_system for timing and drawing semantics.
+    /// When porting a class with no `run` method, override this to return `Ok(())`
+    /// without resolving the query. A default per-entity loop would commit exits.
     fn run_all(&self, world: &mut World, query: usize) -> Result<()> {
         world.for_each(query, |w, eid| self.run(w, eid))
     }

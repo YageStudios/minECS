@@ -1,0 +1,22 @@
+[
+  {"op":"registerComponent","name":"Active"},
+  {"op":"registerSystem","name":"Listen","components":["Active"],"depth":-1,"implementation":"hooks"},
+  {"op":"registerSystem","name":"Watch","components":["Active"],"runEmpty":true,"implementation":"hooks"},
+  {"op":"createWorld","size":3},
+  {"op":"addEntity","as":"a"},
+  {"op":"addComponent","component":"Active","entity":"a"},
+  {"op":"runSystem","name":"Listen"},
+  {"op":"stepWorld"},
+  {"op":"removeComponent","entity":"a","component":"Active"},
+  {"op":"queryHas","components":["Active"],"entity":"a"},
+  {"op":"runSystem","name":"Listen"},
+  {"op":"queryHas","components":["Active"],"entity":"a"},
+  {"op":"stepWorld"},
+  {"op":"queryHas","components":["Active"],"entity":"a"},
+  {"op":"destroySystem","name":"Listen"},
+  {"op":"query","components":["Active"]},
+  {"op":"addComponent","component":"Active","entity":"a"},
+  {"op":"removeEntity","entity":"a"},
+  {"op":"destroySystem","name":"Watch"},
+  {"op":"deleteWorld"}
+]

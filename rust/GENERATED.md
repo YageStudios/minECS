@@ -184,7 +184,10 @@ A custom `run_all` receives the bound query index. Iterate live state with
 `query.for_each(&mut world, ...)` or `query.execute(&mut world)?` for a
 borrowed slice. A materialized copy freezes iteration, which changes results
 if callbacks add members or commit removals. Use `query.peek(&world)?` for
-a read-only preview.
+a read-only preview. When a source class has hooks but no `run` method,
+its inherited batch skips query resolution. Emit an explicit `run_all`
+returning `Ok(())` for this case. The [manual and runEmpty trace](../parity/fixtures/hooks-only.json)
+shows an exit still pending after both batches and an explicit destroy.
 
 ## Values and aliasing
 
@@ -204,6 +207,9 @@ at zero, moves by 30, doubles the player's x, adds another entity's −1.5,
 then moves again. The player's coordinates are (88.5, 60) after frame 2.
 A slot handle continues to address that id after recycling. A captured
 dynamic object handle keeps the original object when a slot is reassigned.
+The [narrow assignment trace](../parity/fixtures/numeric-alias.json)
+checks signed and unsigned wrapping, f32 rounding, overflow, safe integer
+limits, missing fields and both transfer directions.
 
 | Expression | Lowering |
 | --- | --- |

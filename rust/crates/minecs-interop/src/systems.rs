@@ -156,6 +156,9 @@ impl System for Scripted {
     }
     fn run_all(&self, world: &mut World, query: usize) -> Result<()> {
         self.events.borrow_mut().push(json!([self.name, "runAll"]));
+        if self.spec["implementation"] == "hooks" {
+            return Ok(());
+        }
         if self.spec["implementation"] == "movement" && self.movement.get().is_none() {
             self.movement.set(Some(Movement::bind(world)?));
         }

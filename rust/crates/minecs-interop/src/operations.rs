@@ -79,7 +79,15 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
         }
         "sum" => {
             let other = entity(aliases, &op["other"])?;
-            generated::sum(world, eid, other, world.schema(cid).handle(cid, key)?);
+            if let Ok(field) = world.schema(cid).handle(cid, key) {
+                generated::sum(world, eid, other, field);
+            } else {
+                // Narrow arithmetic only at the destination, just as a JS typed array does.
+                let source = world.accessor(cid, other)?;
+                let lhs = accessor.read_named(world, key)?.to_number()?;
+                let rhs = source.read_named(world, key)?.to_number()?;
+                accessor.write_named(world, key, &Value::Number(lhs + rhs))?;
+            }
         }
         other => return Err(format!("unknown field operation {other}")),
     }
@@ -110,6 +118,10 @@ pub fn apply(
         "stepWorldTiming" => world.step_timing()?,
         "stepWorldDraw" => world.step_draw()?,
         "clearWorldTiming" => world.clear_timing(),
+        "destroySystem" => world
+            .get_system(string(op, "name")?)
+            .ok_or("Cannot read properties of undefined (reading 'destroy')")?
+            .destroy(world)?,
         "runSystem" => world.run_system(string(op, "name")?)?,
         "query" | "peek" | "queryHas" | "sortQuery" => {
             let ids = component_ids(world, op)?;

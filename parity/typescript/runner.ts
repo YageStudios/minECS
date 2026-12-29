@@ -184,6 +184,9 @@ export function runner() {
         }
         return fields;
       }
+      case "destroySystem":
+        instance().destroy();
+        break;
       case "runSystem":
         instance().runAll(w);
         break;
