@@ -75,10 +75,20 @@ export function produce(n: number) {
   return { full, delta, final };
 }
 
-export function receive(full: Uint8Array, delta: Uint8Array, n: number) {
+function verifyState(peer: World, size: number, frame: number) {
+  if (peer.entitySparseSet.dense.length !== size || peer.frame !== frame) {
+    throw Error(
+      `Expected ${size} entities at frame ${frame}, got ${peer.entitySparseSet.dense.length} at ${peer.frame}`,
+    );
+  }
+}
+
+export function receive(full: Uint8Array, delta: Uint8Array, n: number, checkBaseline: (bytes: ArrayBuffer) => void) {
   const peer = deserializeWorld(full);
+  verifyState(peer, n, 6);
+  checkBaseline(serializeWorld(SerialMode.BINARY, peer));
   applyDelta(delta, peer);
-  if (peer.entitySparseSet.dense.length !== n - 1000 || peer.frame !== 7) throw Error("Invalid replica state");
+  verifyState(peer, n - 1000, 7);
   const final = serializeWorld(SerialMode.BINARY, peer);
   deleteWorld(peer);
   return final;

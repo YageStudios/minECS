@@ -92,6 +92,11 @@ fn main() -> Result<()> {
     let mut replica = time("deserialize binary (new world)", || {
         r.deserialize_binary(&full, Default::default())
     })?;
+    let exchange = std::env::var_os("MINECS_EXCHANGE_DIR");
+    if exchange.is_some() {
+        assert!(replica.serialize_binary()? == full, "Rust baseline differs");
+        println!("Verified Rust → Rust baseline bytes.");
+    }
     assert_eq!(replica.size(), n);
     assert_eq!(replica.entities().len(), n as usize);
     assert_eq!(replica.number(pos, last, 0), last as f64 + 6.);
@@ -120,17 +125,30 @@ fn main() -> Result<()> {
         "post-delta bytes differ"
     );
     println!("Verified replica bytes.");
-    if let Some(directory) = std::env::var_os("MINECS_EXCHANGE_DIR") {
+    if let Some(directory) = exchange {
         // The cross-language runner owns this temporary directory. Keep
         // file I/O and additional loads outside every timed interval.
         let dir = std::path::Path::new(&directory);
         let read = |key| std::fs::read(dir.join(key)).map_err(|e| e.to_string());
-        replica.load_binary(&read("ts-full")?)?;
-        replica.apply_delta(&read("ts-delta")?)?;
-        assert!(
-            replica.serialize_binary()? == final_bytes,
-            "TypeScript replica bytes differ"
-        );
+        let ts_full = read("ts-full")?;
+        let ts_delta = read("ts-delta")?;
+        let verify = |peer: &mut World| -> Result<()> {
+            assert!(
+                peer.serialize_binary()? == ts_full,
+                "TypeScript baseline differs"
+            );
+            peer.apply_delta(&ts_delta)?;
+            assert!(
+                peer.serialize_binary()? == final_bytes,
+                "TypeScript replica bytes differ"
+            );
+            Ok(())
+        };
+        // An in-place load into an already correct replica could conceal
+        // an omitted field. Verify a fresh receiver as well.
+        verify(&mut r.deserialize_binary(&ts_full, Default::default())?)?;
+        replica.load_binary(&ts_full)?;
+        verify(&mut replica)?;
         for (key, packet) in [
             ("rust-full", full),
             ("rust-delta", patch),
@@ -138,7 +156,7 @@ fn main() -> Result<()> {
         ] {
             std::fs::write(dir.join(key), packet).map_err(|e| e.to_string())?;
         }
-        println!("Verified Rust replica from TypeScript.");
+        println!("Verified TypeScript → Rust baseline and post-delta bytes, fresh and in-place.");
     }
     Ok(())
 }

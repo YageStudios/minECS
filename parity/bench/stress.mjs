@@ -24,7 +24,13 @@ try {
   await build({ entryPoints: ["parity/bench/stress.ts"], platform: "node", format: "cjs", bundle: true, outfile });
   const reference = createRequire(import.meta.url)(outfile);
   const { full, delta, final } = reference.produce(n);
-  compare("TypeScript replica", final, reference.receive(new Uint8Array(full), new Uint8Array(delta), n));
+  function verifyReceiver(producer, baseline, update) {
+    const label = producer + " → TypeScript";
+    const result = reference.receive(baseline, update, n, (bytes) => compare(label + " baseline", baseline, bytes));
+    compare(label + " after delta", final, result);
+    console.log("Verified baseline and post-delta bytes for " + label + ".");
+  }
+  verifyReceiver("TypeScript", new Uint8Array(full), new Uint8Array(delta));
   writeFileSync(dir + "/ts-full", new Uint8Array(full));
   writeFileSync(dir + "/ts-delta", new Uint8Array(delta));
   execFileSync("cargo", ["bench", "--locked", "--manifest-path", "rust/Cargo.toml", "--bench", "stress"], {
@@ -36,7 +42,7 @@ try {
   compare("Full", full, rustFull);
   compare("Delta", delta, rustDelta);
   compare("Final snapshot", final, readFileSync(dir + "/rust-final"));
-  compare("TypeScript replica from Rust", final, reference.receive(rustFull, rustDelta, n));
+  verifyReceiver("Rust", rustFull, rustDelta);
   console.log(
     `All four directions matched for ${n} entities. Full ${full.byteLength}, delta ${delta.byteLength}, final ${final.byteLength} bytes.`,
   );
