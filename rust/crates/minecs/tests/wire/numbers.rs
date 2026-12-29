@@ -218,3 +218,66 @@ fn zero_capacity_and_maximum_narrow_cursor() {
     assert_eq!(copy.entities(), narrow.entities());
     assert_eq!(copy.entity_cursor(), 65535);
 }
+
+#[test]
+fn sparse_f64_baselines_and_updates_preserve_bits_in_both_id_widths() {
+    let registry = registry([Schema::new("Row").field(Field::new("x", T::Number))]);
+    for size in [65535, 65537] {
+        let mut host = world(&registry, size);
+        for _ in 0..size {
+            host.add_entity().unwrap();
+        }
+        // Saving the live sender after clear would force its next send to
+        // resend lists. Capture the identical zero state before subscribing.
+        let zeros = host.serialize_binary().unwrap();
+        let edits = [
+            (size - 1, -0.0),
+            (0, f64::from_bits(1)),
+            (size / 2, f64::NEG_INFINITY),
+            (17, f64::from_bits(0x7ff8_0000_0000_0042)),
+        ];
+        for (eid, value) in edits {
+            host.set_number(0, eid, 0, value);
+        }
+        let bytes = host.serialize_binary().unwrap();
+        let mut stream = DeltaSerializer::new();
+        assert_eq!(stream.serialize_view(&mut host).unwrap(), &bytes);
+        let mut peer = registry
+            .deserialize_binary(&bytes, Default::default())
+            .unwrap();
+        // The first delta establishes the list baseline even without a
+        // component edit. The reference sends a compact list patch next.
+        let lists = send(&mut stream, &mut host, &mut peer);
+        assert_eq!(lists, if size == 65535 { 131121 } else { 262207 });
+        let mut checkpoint = |name: &str, host: &mut World, peer: &mut World| {
+            let packet = stream.serialize_view(host).unwrap();
+            assert_golden(&format!("f64_{size}_{name}"), packet);
+            peer.apply_delta(packet).unwrap();
+            packet.len()
+        };
+        let idle = checkpoint("idle", &mut host, &mut peer);
+        for (eid, value) in edits {
+            assert_eq!(peer.number(0, eid, 0).to_bits(), value.to_bits());
+            host.set_number(0, eid, 0, value);
+        }
+        assert_eq!(checkpoint("repeat", &mut host, &mut peer), idle);
+        for (eid, _) in edits {
+            host.set_number(0, eid, 0, 0.0);
+        }
+        let width = if size <= u16::MAX as u32 { 2 } else { 4 };
+        assert_eq!(
+            checkpoint("clear", &mut host, &mut peer),
+            idle + 6 + edits.len() * (width + 8)
+        );
+        for (eid, _) in edits {
+            assert_eq!(peer.number(0, eid, 0).to_bits(), 0);
+        }
+        assert_eq!(peer.serialize_binary().unwrap(), zeros);
+        for (eid, value) in edits {
+            host.set_number(0, eid, 0, value);
+        }
+        checkpoint("restore", &mut host, &mut peer);
+        assert_eq!(peer.serialize_binary().unwrap(), bytes);
+        assert_eq!(host.serialize_binary().unwrap(), bytes);
+    }
+}

@@ -176,6 +176,50 @@ for (const count of [31, 62]) {
   }
 }
 
+// Keep the custom NaN out of JS number arrays. V8 can canonicalize a NaN
+// while building one, before the minECS setter gets to observe its bits.
+const numbers = await import(url + "#sparse-numbers");
+class Row extends numbers.Schema {}
+numbers.type("number")(Row.prototype, "x");
+numbers.Component("Row")(Row);
+const bits = new DataView(new ArrayBuffer(8));
+const payload = 0x7ff8000000000042n;
+bits.setBigUint64(0, payload);
+const customNaN = bits.getFloat64(0);
+for (const size of [65535, 65537]) {
+  const host = numbers.createWorld(size);
+  for (let id = 0; id < size; id++) numbers.addEntity(host);
+  const write = () => {
+    host(Row, size - 1).x = -0;
+    host(Row, 0).x = Number.MIN_VALUE;
+    host(Row, Math.floor(size / 2)).x = -Infinity;
+    host(Row, 17).x = customNaN;
+  };
+  write();
+  const snapshot = Buffer.from(numbers.serializeWorld(SerialMode.BINARY, host));
+  const stream = numbers.createDeltaSerializer(host);
+  deepStrictEqual(Buffer.from(stream.serialize()), snapshot);
+  const peer = numbers.deserializeWorld(snapshot);
+  bits.setFloat64(0, peer(Row, 17).x);
+  equal(bits.getBigUint64(0), payload);
+  const lists = stream.serialize();
+  equal(lists.byteLength, size === 65535 ? 131121 : 262207);
+  numbers.applyDelta(lists, peer);
+  const checkpoint = (name) => {
+    const bytes = capture(`f64_${size}_${name}`, stream.serialize());
+    numbers.applyDelta(bytes, peer);
+  };
+  checkpoint("idle");
+  write();
+  checkpoint("repeat");
+  for (const id of [size - 1, 0, Math.floor(size / 2), 17]) host(Row, id).x = 0;
+  checkpoint("clear");
+  for (const id of [size - 1, 0, Math.floor(size / 2), 17]) equal(peer(Row, id).x, 0);
+  write();
+  checkpoint("restore");
+  deepStrictEqual(Buffer.from(numbers.serializeWorld(SerialMode.BINARY, peer)), snapshot);
+}
+
 const file = new URL("./wire_golden.json", import.meta.url);
 if (process.argv.includes("--record")) {
   writeFileSync(file, JSON.stringify(fixtures, null, 2) + "\n");

@@ -350,3 +350,34 @@ fn query_definition_order_is_registry_local_and_resolves_after_freeze() -> Resul
     assert_eq!(w.queries()[0].generations, [0, 1]);
     Ok(())
 }
+
+#[test]
+fn one_definition_observes_commits_and_reuse_only_in_the_addressed_world() -> Result<()> {
+    let mut registry = Registry::new();
+    registry.register(Schema::new("Visible"))?;
+    let query = registry.define_query(&["Visible"])?;
+    let mut host = registry.create_world(1, Default::default())?;
+    let mut client = registry.create_world(1, Default::default())?;
+    for world in [&mut host, &mut client] {
+        let eid = world.add_entity()?;
+        world.add_component(0, eid, &Value::Undefined, true)?;
+        assert!(!query.try_has(world, eid)?);
+        assert!(world.queries().is_empty());
+    }
+    assert_eq!(query.execute(&mut host)?, [0]);
+    assert!(query.has(&host, 0));
+    assert!(!query.has(&client, 0));
+    assert_eq!(query.execute(&mut client)?, [0]);
+    host.remove_entity(0)?;
+    assert!(query.try_has(&host, 0)?);
+    assert!(query.try_has(&client, 0)?);
+    assert_eq!(host.add_entity()?, 0);
+    assert!(query.execute(&mut host)?.is_empty());
+    assert!(!query.try_has(&host, 0)?);
+    assert!(query.try_has(&client, 0)?);
+    client.remove_component(0, 0)?;
+    assert!(query.has(&client, 0));
+    client.commit_removals();
+    assert!(!query.has(&client, 0));
+    Ok(())
+}
