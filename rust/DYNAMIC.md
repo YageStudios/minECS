@@ -4,6 +4,10 @@ The [stress workload](crates/minecs/benches/stress.rs) adds `StressName` to one 
 
 ## Measurements
 
+The following experiment isolates the page layout. See
+[the integrated measurements](OPTIMIZATIONS.md) for results including
+the later insertion and packet-writing changes.
+
 The [isolated benchmark](crates/minecs/tests/dynamic_benchmark.rs) creates a world with only `StressName`, adds four million entities, then uses ordinary `add_component` with `{ name: "e" + id }` at the selected stride. A sparse run writes every thousandth id. A dense run writes every id. The [full stress benchmark](crates/minecs/benches/stress.rs) also creates positions, velocities, tags and a system.
 
 All figures are medians on Linux x86-64, AMD Ryzen 9 7950X, pinned to logical CPU 11, rustc 1.97.0, LLVM 22.1.6, Cargo release profile with no extra flags. Both binaries used commit `3d0ac1f`. The second had only the dynamic storage changes in the library. This isolates the results from other improvements to component addition.
@@ -30,9 +34,10 @@ Sparse worlds save about 119 MiB after population. The first write to each page 
 ## Layout and behavior
 
 - Zero in the index means all 16 slots read as `Some(&Value::Undefined)`. Reading, resetting or assigning undefined to an untouched page needs no page allocation. A nonzero entry is a one-based page number.
+- Full binary snapshots and fresh delta baselines skip pages with a zero index. An incremental resend can clear prior values, so the resync path visits absent slots too. See [wire order](WIRE.md#masks-and-columns-all-modes).
 - The first concrete write appends one page. Its physical position can depend on write order. Snapshots and deltas still visit logical ids in the established order. Moving pages preserves object handles and their shared identities.
-- Removing or disabling a component preserves its data. Resetting one slot keeps its page. A full reset drops stored values, clears the index and retains vector capacity for reuse.
-- Out-of-range writes stay in a separate list. A read of an unassigned out-of-range property returns `None` through `raw`. Growing a store transfers newly addressable properties, including aliases. The last partial page never expands logical capacity.
+- Removing or disabling a component preserves its data. Resetting one slot keeps its page. A store reset discards indexed values, clears the index and retains vector capacity for reuse. The [ordinary property at `u32::MAX`](../parity/fixtures/dynamic-array-property.json) survives in-place loads just as it survives JavaScript `Array.fill`. Explicit `Column::reset` clears it too.
+- Out-of-range writes stay in a separate list. A read of an unassigned out-of-range property returns `None` through `raw`. Growing a store transfers newly addressable properties, including aliases. The last partial page never expands logical capacity. When a mixed store grows, setting the JavaScript array length deletes indices at or beyond that length. The private TypeScript resize helper skips dynamic-only stores. Rust's low-level `Store::resize` grows their logical capacity while preserving overflow properties. World capacity remains fixed.
 - [Regression tests](crates/minecs/tests/dynamic_storage.rs) check sparse and dense writes, absent values, overflow properties, growth, reset, aliases, defaults, residuals, entity reuse, three snapshot modes and multi-frame deltas. The same tests ran against both storage implementations.
 
 ## Other layouts tried
