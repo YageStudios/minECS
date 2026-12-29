@@ -1,0 +1,291 @@
+//! Explicit equivalents of the TypeScript component and property decorators.
+
+mod metadata;
+mod validate;
+
+use crate::{NumericType, Value, value::index_key};
+
+/// The property types accepted by @type. Logical type and actual physical
+/// storage differ for entity references, enums, int64 and uint64.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldType {
+    Any,
+    Number,
+    Boolean,
+    String,
+    Object,
+    Entity,
+    EntityArray,
+    Int8,
+    Uint8,
+    Int16,
+    Uint16,
+    Int32,
+    Uint32,
+    Int64,
+    Uint64,
+    Float32,
+    Float64,
+    Array(Box<FieldType>),
+    Fixed(Box<FieldType>, usize),
+    Nested(Box<Schema>),
+    Map(Box<FieldType>),
+    Enum(Vec<(String, f64)>),
+}
+
+impl FieldType {
+    /// String arguments to @type. Arrays, maps and schemas are explicit enum variants.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "number" => Some(Self::Number),
+            "boolean" => Some(Self::Boolean),
+            "string" => Some(Self::String),
+            "object" => Some(Self::Object),
+            "Entity" => Some(Self::Entity),
+            "EntityArray" => Some(Self::EntityArray),
+            "int8" => Some(Self::Int8),
+            "uint8" => Some(Self::Uint8),
+            "int16" => Some(Self::Int16),
+            "uint16" => Some(Self::Uint16),
+            "int32" => Some(Self::Int32),
+            "uint32" => Some(Self::Uint32),
+            "int64" => Some(Self::Int64),
+            "uint64" => Some(Self::Uint64),
+            "float32" => Some(Self::Float32),
+            "float64" => Some(Self::Float64),
+            _ => None,
+        }
+    }
+
+    /// The minECS @type mapping. int64/uint64, enum and entity fields
+    /// deliberately have no typed-column mapping in the reference.
+    pub fn numeric(&self) -> Option<NumericType> {
+        match self {
+            Self::Number | Self::Float64 => Some(NumericType::F64),
+            Self::Float32 => Some(NumericType::F32),
+            Self::Int8 => Some(NumericType::I8),
+            Self::Boolean | Self::Uint8 => Some(NumericType::U8),
+            Self::Int16 => Some(NumericType::I16),
+            Self::Uint16 => Some(NumericType::U16),
+            Self::Int32 => Some(NumericType::I32),
+            Self::Uint32 => Some(NumericType::U32),
+            Self::Fixed(item, _) if !item.is_array() => item.numeric(),
+            _ => None,
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        matches!(self, Self::Array(_) | Self::Fixed(_, _) | Self::EntityArray)
+    }
+
+    pub fn is_entity(&self) -> bool {
+        match self {
+            Self::Entity | Self::EntityArray => true,
+            Self::Array(inner) | Self::Fixed(inner, _) => **inner == Self::Entity,
+            _ => false,
+        }
+    }
+
+    pub fn schema_type(&self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::String => "string",
+            Self::Boolean => "boolean",
+            Self::Object | Self::Nested(_) | Self::Map(_) => "object",
+            Self::Array(_) | Self::Fixed(_, _) | Self::EntityArray => "array",
+            _ => "number",
+        }
+    }
+}
+
+/// One field's metadata. Defaults imply a required key; the validator fills
+/// that key when absent or explicitly undefined, before checking its type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub kind: FieldType,
+    pub default: Option<Value>,
+    pub required: bool,
+    pub nullable: bool,
+    pub secondary: Vec<FieldType>,
+}
+
+impl Field {
+    /// @type and @defaultValue strip one leading underscore.
+    pub fn new(name: impl Into<String>, kind: FieldType) -> Self {
+        let mut name = name.into();
+        if name.starts_with('_') {
+            name.remove(0);
+        }
+        Self {
+            name,
+            kind,
+            default: None,
+            required: false,
+            nullable: false,
+            secondary: Vec::new(),
+        }
+    }
+
+    pub fn default_value(mut self, value: impl Into<Value>) -> Self {
+        let value = value.into();
+        // generateSchema merges different scalar types, while array and
+        // object decorators set their own items/properties metadata.
+        if !self.kind.is_array() {
+            let kind = match value {
+                Value::Number(_) => Some(FieldType::Number),
+                Value::Bool(_) => Some(FieldType::Boolean),
+                Value::String(_) | Value::Wtf16(_) => Some(FieldType::String),
+                Value::Object(_) => Some(FieldType::Object),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self = self.or_type(kind);
+            }
+        }
+        self.default = Some(value);
+        self.required = true;
+        self
+    }
+
+    pub fn or_type(mut self, kind: FieldType) -> Self {
+        if self.kind.schema_type() != kind.schema_type()
+            && !self
+                .secondary
+                .iter()
+                .any(|alt| alt.schema_type() == kind.schema_type())
+        {
+            self.secondary.push(kind);
+        }
+        self
+    }
+
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    pub fn nullable(mut self) -> Self {
+        self.nullable = true;
+        self
+    }
+}
+
+/// The equivalent of a decorated class definition. `fields` is in wire
+/// column order, typed columns first then dynamic columns. Nested defaults
+/// are still applied in property declaration order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Schema {
+    pub name: String,
+    pub category: i32,
+    pub is_component: bool,
+    pub fields: Vec<Field>,
+    declaration_order: Vec<usize>,
+}
+
+impl Schema {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            category: 0,
+            is_component: true,
+            fields: Vec::new(),
+            declaration_order: Vec::new(),
+        }
+    }
+
+    /// A nested class with property decorators and no @Component decorator.
+    pub fn plain(mut self) -> Self {
+        self.is_component = false;
+        self
+    }
+
+    pub fn category(mut self, category: i32) -> Self {
+        self.category = category;
+        self
+    }
+
+    pub fn field(mut self, field: Field) -> Self {
+        self.add_field(field);
+        self
+    }
+
+    pub fn add_field(&mut self, field: Field) {
+        let position = self.field_index(&field.name).map(|old| {
+            self.fields.remove(old);
+            let at = self
+                .declaration_order
+                .iter()
+                .position(|&i| i == old)
+                .expect("declared field");
+            self.declaration_order.remove(at);
+            for index in &mut self.declaration_order {
+                if *index > old {
+                    *index -= 1;
+                }
+            }
+            at
+        });
+        let typed = field.kind.numeric().is_some();
+        let key = index_key(&field.name).unwrap_or(usize::MAX);
+        let slot = self.fields.partition_point(|old| {
+            let old_typed = old.kind.numeric().is_some();
+            if old_typed == typed {
+                index_key(&old.name).unwrap_or(usize::MAX) <= key
+            } else {
+                old_typed
+            }
+        });
+        for index in &mut self.declaration_order {
+            if *index >= slot {
+                *index += 1;
+            }
+        }
+        let at = position.unwrap_or_else(|| {
+            self.declaration_order.partition_point(|&i| {
+                let field = &self.fields[if i > slot { i - 1 } else { i }];
+                index_key(&field.name).unwrap_or(usize::MAX) <= key
+            })
+        });
+        self.declaration_order.insert(at, slot);
+        self.fields.insert(slot, field);
+    }
+
+    pub fn field_index(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|field| field.name == name)
+    }
+
+    pub fn declared_fields(&self) -> impl Iterator<Item = &Field> {
+        self.declaration_order.iter().map(|&i| &self.fields[i])
+    }
+
+    pub fn entity_types(&self) -> impl Iterator<Item = &str> {
+        self.declared_fields()
+            .filter(|f| f.kind.is_entity())
+            .map(|f| f.name.as_str())
+    }
+}
+
+/// Case-insensitive lookup. Unrecognized strings, numbers and undefined
+/// pass through unchanged, as in StringToEnum.
+pub fn string_to_enum(value: &Value, variants: &[(String, f64)]) -> Value {
+    if let Value::String(key) = value {
+        let key = key.to_lowercase();
+        if let Some((_, n)) = variants.iter().find(|(name, _)| name.to_lowercase() == key) {
+            return Value::Number(*n);
+        }
+    }
+    value.clone()
+}
+
+pub fn enum_to_string(value: f64, variants: &[(String, f64)]) -> Option<&str> {
+    variants
+        .iter()
+        .find(|(_, n)| *n == value)
+        .map(|(name, _)| name.as_str())
+}
+
+/// Structural test for a JS query-like object. Native queries have a static type.
+pub fn is_query(value: &Value) -> bool {
+    value.get("toRemove").is_some_and(|v| v != Value::Undefined)
+}

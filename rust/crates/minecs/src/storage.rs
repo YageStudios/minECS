@@ -1,0 +1,128 @@
+//! Structure-of-arrays component storage and typed field addresses.
+
+mod column;
+mod handle;
+mod typed;
+pub use column::Column;
+pub use handle::{ComponentHandle, FieldHandle, Scalar};
+pub use typed::{NumericType, TypedArray};
+
+use crate::{Result, Schema, Value};
+
+/// Every component has its own store, including empty tags. Stores are local
+/// to a world. Removing membership alone never clears the underlying values.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub columns: Vec<Column>,
+    capacity: usize,
+    defaults: Option<Vec<Option<Value>>>,
+}
+
+impl Store {
+    pub fn new(schema: &Schema, capacity: usize) -> Result<Self> {
+        let columns = schema
+            .fields
+            .iter()
+            .map(|field| Column::new(&field.kind, capacity))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            columns,
+            capacity,
+            defaults: schema.defaults(),
+        })
+    }
+
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+    pub fn is_tag(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    /// Validate before resetting. A too-long TypedArray assignment is a
+    /// separate write error: earlier columns may already have been updated.
+    pub fn add(&mut self, schema: &Schema, eid: u32, overrides: &Value, reset: bool) -> Result<()> {
+        if eid as usize >= self.capacity {
+            return Err("minECS - entity does not exist in the world.".into());
+        }
+        if self.is_tag() {
+            return Ok(());
+        }
+        let input = schema.prepare_overrides(overrides)?;
+        let invalid = || {
+            format!(
+                "Invalid schema for component {} on entity {eid}",
+                schema.name
+            )
+        };
+        if let Some(input) = &input {
+            schema.validate(input).map_err(|_| invalid())?;
+        } else if self.defaults.is_none() {
+            return Err(invalid());
+        }
+
+        if reset {
+            for (column, field) in self.columns.iter_mut().zip(&schema.fields) {
+                if column.kind().is_none() || column.is_fixed() || field.default.is_none() {
+                    column.reset_for(eid);
+                }
+            }
+        }
+        if let Some(input) = input {
+            for (field, column) in schema.fields.iter().zip(&mut self.columns) {
+                if let Some(value) = input.get(&field.name) {
+                    if column.is_fixed() && value == Value::Undefined {
+                        continue;
+                    }
+                    column.replace(eid, value)?;
+                }
+            }
+        } else if let Some(defaults) = &self.defaults {
+            for (column, value) in self.columns.iter_mut().zip(defaults) {
+                if let Some(value) = value {
+                    let value = if column.is_fixed() {
+                        value.clone()
+                    } else {
+                        value.deep_clone()
+                    };
+                    column.replace(eid, value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset(&mut self) {
+        for column in &mut self.columns {
+            column.reset();
+        }
+    }
+
+    pub fn reset_for(&mut self, eid: u32) {
+        for column in &mut self.columns {
+            column.reset_for(eid);
+        }
+    }
+
+    /// Grow a low-level store while preserving all existing slots. World
+    /// capacity remains fixed once constructed.
+    pub fn resize(&mut self, capacity: usize) -> Result<()> {
+        if self.is_tag() {
+            return Ok(());
+        }
+        if capacity < self.capacity {
+            return Err("offset is out of bounds".into());
+        }
+        for column in &self.columns {
+            let bytes = column.kind().map_or(size_of::<Value>(), NumericType::bytes);
+            if capacity > isize::MAX as usize / bytes / column.length().max(1) {
+                return Err("minECS - component column is too large".into());
+            }
+        }
+        for column in &mut self.columns {
+            column.resize(capacity);
+        }
+        self.capacity = capacity;
+        Ok(())
+    }
+}

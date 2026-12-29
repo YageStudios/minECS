@@ -1,0 +1,326 @@
+use super::{NumericType, TypedArray};
+use crate::{FieldType, Node, Object, Result, Value};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+enum Data {
+    Typed(TypedArray),
+    Dynamic(Vec<Value>),
+}
+
+/// A single physical property column. A fixed array of width n occupies
+/// positions `eid*n..(eid+1)*n` in the column's native contiguous data.
+#[derive(Debug)]
+pub struct Column {
+    data: Data,
+    length: usize,
+    fixed: bool,
+    boolean: bool,
+    views: HashMap<u32, Object>,
+}
+
+impl Clone for Column {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+            views: HashMap::new(),
+            ..*self
+        }
+    }
+}
+
+impl Column {
+    pub fn new(kind: &FieldType, capacity: usize) -> Result<Self> {
+        let Some(numeric) = kind.numeric() else {
+            if capacity > isize::MAX as usize / size_of::<Value>() {
+                return Err("minECS - component column is too large".into());
+            }
+            return Ok(Self {
+                data: Data::Dynamic(vec![Value::Undefined; capacity]),
+                length: 0,
+                fixed: false,
+                boolean: false,
+                views: HashMap::new(),
+            });
+        };
+        let width = match kind {
+            FieldType::Fixed(_, n) => Some(*n),
+            _ => None,
+        };
+        let mut column = Self::typed(numeric, width, capacity)?;
+        column.boolean = *kind == FieldType::Boolean;
+        Ok(column)
+    }
+
+    /// Low-level createStore equivalent. Use None for a scalar or Some(n)
+    /// for a fixed array. Entity fields in raw store metadata use U32.
+    pub fn typed(kind: NumericType, width: Option<usize>, capacity: usize) -> Result<Self> {
+        let length = width.unwrap_or(1);
+        if length == 0 {
+            return Err("minECS - Must define component array length".into());
+        }
+        let count = capacity
+            .checked_mul(length)
+            .filter(|n| *n <= isize::MAX as usize / kind.bytes())
+            .ok_or("minECS - component column is too large")?;
+        Ok(Self {
+            data: Data::Typed(TypedArray::new(kind, count)),
+            length,
+            fixed: width.is_some(),
+            boolean: false,
+            views: HashMap::new(),
+        })
+    }
+
+    pub fn capacity(&self) -> usize {
+        match &self.data {
+            Data::Dynamic(values) => values.len(),
+            Data::Typed(values) => values.len() / self.length,
+        }
+    }
+
+    pub fn kind(&self) -> Option<NumericType> {
+        self.typed_data().map(TypedArray::kind)
+    }
+
+    pub fn typed_data(&self) -> Option<&TypedArray> {
+        match &self.data {
+            Data::Typed(values) => Some(values),
+            Data::Dynamic(_) => None,
+        }
+    }
+
+    /// Numbers per entity, or zero for a dynamic field.
+    pub const fn length(&self) -> usize {
+        self.length
+    }
+    pub const fn is_fixed(&self) -> bool {
+        self.fixed
+    }
+    pub const fn is_boolean(&self) -> bool {
+        self.boolean
+    }
+
+    /// Bytes required for an index within a fixed array.
+    pub const fn index_bytes(&self) -> usize {
+        if self.length <= 256 {
+            1
+        } else if self.length <= 65_536 {
+            2
+        } else {
+            4
+        }
+    }
+
+    pub fn zero_like(&self) -> Self {
+        let data = match &self.data {
+            Data::Typed(v) => Data::Typed(TypedArray::new(v.kind(), v.len())),
+            Data::Dynamic(v) => Data::Dynamic(vec![Value::Undefined; v.len()]),
+        };
+        Self {
+            data,
+            views: HashMap::new(),
+            ..*self
+        }
+    }
+
+    pub fn raw(&self, eid: u32) -> Option<&Value> {
+        match &self.data {
+            Data::Dynamic(values) => values.get(eid as usize),
+            Data::Typed(_) => None,
+        }
+    }
+
+    /// Accessor reads of a fixed field return the same live typed view for
+    /// that entity. No per-entity object is created until a view is requested.
+    pub fn read_live(&mut self, eid: u32) -> Value {
+        if !self.fixed || eid as usize >= self.capacity() {
+            return self.read(eid);
+        }
+        let Data::Typed(values) = &mut self.data else {
+            unreachable!()
+        };
+        let view = self.views.entry(eid).or_insert_with(|| {
+            Object::new(Node::Typed(
+                values.view(eid as usize * self.length, self.length),
+            ))
+        });
+        Value::Object(view.clone())
+    }
+
+    /// Fixed arrays are independent copies in raw reads and JSON payloads.
+    pub fn read(&self, eid: u32) -> Value {
+        if eid as usize >= self.capacity() {
+            return if self.boolean {
+                Value::Bool(false)
+            } else {
+                Value::Undefined
+            };
+        }
+        match &self.data {
+            Data::Dynamic(values) => values[eid as usize].clone(),
+            Data::Typed(values) if self.fixed => {
+                let start = eid as usize * self.length;
+                Node::Typed(values.copy_range(start..start + self.length)).into()
+            }
+            Data::Typed(values) if self.boolean => Value::Bool(values.number(eid as usize) != 0.0),
+            Data::Typed(values) => values.get(eid as usize),
+        }
+    }
+
+    /// Accessor assignment. If a dynamic cell contains a typed array,
+    /// TypeScript invokes its .set method instead of replacing the array.
+    pub fn write(&mut self, eid: u32, value: &Value) -> Result<()> {
+        if let Some(Value::Object(object)) = self.raw(eid) {
+            let current = object.read();
+            if let Node::Typed(items) = &*current {
+                if matches!(value, Value::Object(source) if source == object) {
+                    return Ok(());
+                }
+                let updates = array_values(value, items.len())?;
+                let mut next = items.clone();
+                // An input element can itself alias the destination. Convert
+                // before borrowing the destination exclusively.
+                let result = updates
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(i, item)| next.set(i, item));
+                drop(current);
+                if let Node::Typed(target) = &mut *object.write() {
+                    if matches!(target, TypedArray::View(_)) {
+                        for i in 0..next.len() {
+                            target.set(i, &next.get(i))?;
+                        }
+                    } else {
+                        *target = next;
+                    }
+                }
+                return result;
+            }
+        }
+        self.replace(eid, value.clone())
+    }
+
+    /// Direct store assignment, used by addComponent and binary loading.
+    pub fn replace(&mut self, eid: u32, value: Value) -> Result<()> {
+        let i = eid as usize;
+        if i >= self.capacity() {
+            // An out-of-bounds TypedArray store is ignored. Dynamic columns
+            // can contain values for inactive ids within the world's capacity.
+            if self.fixed {
+                return Err("Cannot read properties of undefined (reading 'set')".into());
+            }
+            return Ok(());
+        }
+        match &mut self.data {
+            Data::Typed(items) if self.fixed => {
+                let updates = array_values(&value, self.length)?;
+                let start = i * self.length;
+                for (j, item) in updates.iter().enumerate() {
+                    items.set(start + j, item)?;
+                }
+            }
+            Data::Typed(items) => items.set(i, &value)?,
+            Data::Dynamic(values) => values[i] = value,
+        }
+        Ok(())
+    }
+
+    /// Numeric fast paths require a typed column and a valid entity slot.
+    #[inline]
+    pub fn number(&self, eid: u32) -> f64 {
+        self.get(eid, 0)
+    }
+
+    #[inline]
+    pub fn set_number(&mut self, eid: u32, value: f64) {
+        self.set(eid, 0, value);
+    }
+
+    #[inline]
+    pub fn get(&self, eid: u32, index: usize) -> f64 {
+        if index >= self.length {
+            return f64::NAN;
+        }
+        match &self.data {
+            Data::Typed(values) => values.number(eid as usize * self.length + index),
+            Data::Dynamic(_) => f64::NAN,
+        }
+    }
+
+    #[inline]
+    pub fn set(&mut self, eid: u32, index: usize, value: f64) {
+        if index >= self.length {
+            return;
+        }
+        if let Data::Typed(values) = &mut self.data {
+            values.set_number(eid as usize * self.length + index, value);
+        }
+    }
+
+    pub fn reset_for(&mut self, eid: u32) {
+        let i = eid as usize;
+        match &mut self.data {
+            Data::Typed(values) => {
+                let start = i * self.length;
+                values.reset(start..start + self.length);
+            }
+            Data::Dynamic(values) => values[i] = Value::Undefined,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        match &mut self.data {
+            Data::Typed(values) => values.reset(0..values.len()),
+            Data::Dynamic(values) => values.fill(Value::Undefined),
+        }
+    }
+
+    pub(super) fn resize(&mut self, capacity: usize) {
+        // resizeStore in TS replaces its subarray views, leaving old views
+        // pointing at the previous backing buffer.
+        self.views.clear();
+        match &mut self.data {
+            Data::Typed(values) => values.resize(capacity * self.length),
+            Data::Dynamic(values) => values.resize(capacity, Value::Undefined),
+        }
+    }
+}
+
+fn array_values(value: &Value, limit: usize) -> Result<Vec<Value>> {
+    let values = match value {
+        Value::Object(object) => match &*object.read() {
+            Node::Array(items) => items.clone(),
+            Node::Typed(items) => items.values(),
+            Node::Object(fields) => {
+                let length = fields
+                    .iter()
+                    .find(|(key, _)| key == "length")
+                    .map_or(Ok(0.0), |(_, v)| v.to_number())? as usize;
+                if length > limit {
+                    return Err("offset is out of bounds".into());
+                }
+                (0..length)
+                    .map(|i| value.get(&i.to_string()).unwrap_or_default())
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
+        Value::String(s) => s
+            .encode_utf16()
+            .map(|unit| Value::from_utf16(vec![unit]))
+            .collect(),
+        Value::Wtf16(s) => s
+            .iter()
+            .map(|&unit| Value::from_utf16(vec![unit]))
+            .collect(),
+        Value::Null | Value::Undefined => {
+            return Err("Cannot convert undefined or null to object".into());
+        }
+        _ => Vec::new(),
+    };
+    if values.len() > limit {
+        return Err("offset is out of bounds".into());
+    }
+    Ok(values)
+}

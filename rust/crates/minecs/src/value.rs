@@ -1,0 +1,300 @@
+//! JavaScript values used by logical fields, object columns and in-memory snapshots.
+//! Numeric component columns do not store these values.
+
+mod graph;
+mod json;
+mod number;
+
+pub use graph::{Node, Object, ObjectMut};
+pub use number::{to_int32, to_uint32};
+
+use crate::Result;
+use std::collections::{HashMap, HashSet};
+
+/// `Undefined` is a present JavaScript value. Absence is represented by `None`
+/// when looking up an object property, or `Hole` in a sparse array.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Value {
+    #[default]
+    Undefined,
+    Null,
+    Hole,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    /// UTF-16 with an unpaired surrogate. Valid strings use `String`.
+    Wtf16(Vec<u16>),
+    /// Decimal digits, with an optional leading minus sign. Not a JS number.
+    BigInt(String),
+    Object(Object),
+}
+
+impl Value {
+    pub fn from_utf16(units: Vec<u16>) -> Self {
+        match String::from_utf16(&units) {
+            Ok(s) => Self::String(s),
+            Err(_) => Self::Wtf16(units),
+        }
+    }
+
+    pub fn object<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Self {
+        let mut entries = Vec::new();
+        for (key, value) in fields {
+            set_property(&mut entries, key.into(), value);
+        }
+        Node::Object(entries).into()
+    }
+
+    pub fn array(items: impl IntoIterator<Item = Value>) -> Self {
+        Node::Array(items.into_iter().collect()).into()
+    }
+
+    /// Nothing is installed in the prototype chain. For example, "__proto__"
+    /// is an ordinary data property here and on the wire.
+    pub fn get(&self, key: &str) -> Option<Value> {
+        let Self::Object(object) = self else {
+            return None;
+        };
+        match &*object.read() {
+            Node::Object(entries) => entries
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone()),
+            Node::Array(items) => {
+                if key == "length" {
+                    Some(Self::Number(items.len() as f64))
+                } else {
+                    items
+                        .get(index_key(key)?)
+                        .filter(|x| **x != Self::Hole)
+                        .cloned()
+                }
+            }
+            Node::Typed(items) => {
+                if key == "length" {
+                    Some(Self::Number(items.len() as f64))
+                } else {
+                    let i = index_key(key)?;
+                    (i < items.len()).then(|| items.get(i))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Set a property through any alias. Typed array out-of-range writes are
+    /// ignored, ordinary arrays can grow and acquire holes.
+    pub fn set(&self, key: &str, value: Value) -> Result<()> {
+        let Self::Object(object) = self else {
+            return Err("minECS - cannot set a property of a primitive".into());
+        };
+        let index = index_key(key);
+        if matches!(&*object.read(), Node::Typed(_)) && value.same(self) {
+            let number = value.to_number()?;
+            return self.set(key, Self::Number(number));
+        }
+        match &mut *object.write() {
+            Node::Object(entries) => set_property(entries, key.to_owned(), value),
+            Node::Array(items) if key == "length" => {
+                let n = value.to_number()?;
+                if n != n as u32 as f64 {
+                    return Err("Invalid array length".into());
+                }
+                grow_array(items, n as usize)?;
+            }
+            Node::Array(items) => {
+                let i = index.ok_or("minECS - array property must be an index")?;
+                if i >= items.len() {
+                    grow_array(items, i + 1)?;
+                }
+                items[i] = value;
+            }
+            Node::Typed(items) => {
+                if let Some(i) = index {
+                    items.set(i, &value)?;
+                }
+            }
+            _ => return Err("minECS - expected an object or array".into()),
+        }
+        Ok(())
+    }
+
+    /// Delete a key, keeping array length exactly as JavaScript `delete` does.
+    pub fn delete(&self, key: &str) -> bool {
+        let Self::Object(object) = self else {
+            return false;
+        };
+        match &mut *object.write() {
+            Node::Object(entries) => {
+                entries.retain(|(k, _)| k != key);
+                true
+            }
+            Node::Array(items) if key != "length" => {
+                if let Some(item) = index_key(key).and_then(|i| items.get_mut(i)) {
+                    *item = Self::Hole;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// JavaScript Object.is. NaNs compare equal and the two zeros compare unequal.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => {
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            }
+            _ => self == other,
+        }
+    }
+
+    /// A copy independent of its source, including for cycles and shared children.
+    pub fn deep_clone(&self) -> Self {
+        self.clone_shared(&mut HashMap::new())
+    }
+
+    /// Use a single memo across the roots of a snapshot. Source objects must
+    /// remain alive for the duration of the copy, since keys use object identity.
+    pub fn clone_shared(&self, memo: &mut HashMap<usize, Object>) -> Self {
+        let Self::Object(source) = self else {
+            return self.clone();
+        };
+        if let Some(copy) = memo.get(&source.id()) {
+            return Self::Object(copy.clone());
+        }
+        let target = Object::new(Node::Object(Vec::new()));
+        memo.insert(source.id(), target.clone());
+        let mut node = source.read().clone();
+        node.visit_mut(|value| *value = value.clone_shared(memo));
+        target.initialize(node);
+        Self::Object(target)
+    }
+
+    /// Compare data recursively, accepting NaN and both signs of zero. Use
+    /// [Value::same] when object identity or the sign of zero matters.
+    pub fn deep_equal(&self, other: &Self) -> bool {
+        self.equal_using(other, &mut HashSet::new())
+    }
+
+    fn equal_using(&self, other: &Self, seen: &mut HashSet<(usize, usize)>) -> bool {
+        if self == other || self.same(other) {
+            return true;
+        }
+        let (Self::Object(a), Self::Object(b)) = (self, other) else {
+            return false;
+        };
+        if !seen.insert((a.id(), b.id())) {
+            return true;
+        }
+        match (&*a.read(), &*b.read()) {
+            (Node::Object(a), Node::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(key, x)| {
+                        b.iter()
+                            .find(|(k, _)| k == key)
+                            .is_some_and(|(_, y)| x.equal_using(y, seen))
+                    })
+            }
+            (Node::Array(a), Node::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equal_using(y, seen))
+            }
+            (Node::Set(a), Node::Set(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|x| b.iter().any(|y| x.equal_using(y, &mut seen.clone())))
+            }
+            (Node::Map(a), Node::Map(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(x, v)| {
+                        b.iter().any(|(y, w)| {
+                            let mut compared = seen.clone();
+                            x.equal_using(y, &mut compared) && v.equal_using(w, &mut compared)
+                        })
+                    })
+            }
+            (Node::Date(a), Node::Date(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Node::Typed(a), Node::Typed(b)) => {
+                a.kind() == b.kind()
+                    && a.len() == b.len()
+                    && (0..a.len()).all(|i| a.get(i).equal_using(&b.get(i), seen))
+            }
+            (Node::Projected { source: a, .. }, Node::Projected { source: b, .. }) => {
+                a.equal_using(b, seen)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn grow_array(items: &mut Vec<Value>, length: usize) -> Result<()> {
+    items
+        .try_reserve(length.saturating_sub(items.len()))
+        .map_err(|_| "Invalid array length")?;
+    items.resize(length, Value::Hole);
+    Ok(())
+}
+
+/// Canonical array-index keys precede string keys in Object.keys, in ascending order.
+pub(crate) fn index_key(key: &str) -> Option<usize> {
+    if key.is_empty()
+        || !key.as_bytes()[0].is_ascii_digit()
+        || (key.starts_with('0') && key.len() > 1)
+    {
+        return None;
+    }
+    let i = key.parse::<u32>().ok()?;
+    (i != u32::MAX).then_some(i as usize)
+}
+
+fn set_property(fields: &mut Vec<(String, Value)>, key: String, value: Value) {
+    if let Some((_, v)) = fields.iter_mut().find(|(k, _)| *k == key) {
+        *v = value;
+    } else if let Some(i) = index_key(&key) {
+        let position = fields.partition_point(|(k, _)| index_key(k).is_some_and(|x| x < i));
+        fields.insert(position, (key, value));
+    } else {
+        fields.push((key, value));
+    }
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+}
+impl From<String> for Value {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+impl From<i32> for Value {
+    fn from(value: i32) -> Self {
+        Self::Number(value.into())
+    }
+}
+impl From<u32> for Value {
+    fn from(value: u32) -> Self {
+        Self::Number(value.into())
+    }
+}
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+impl From<Node> for Value {
+    fn from(value: Node) -> Self {
+        Self::Object(Object::new(value))
+    }
+}
+impl From<Vec<Value>> for Value {
+    fn from(value: Vec<Value>) -> Self {
+        Node::Array(value).into()
+    }
+}

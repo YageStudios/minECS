@@ -1,0 +1,65 @@
+use super::{FieldType, Schema};
+use serde_json::{Map, Value as Json, json};
+
+impl FieldType {
+    fn metadata(&self) -> Json {
+        match self {
+            Self::Any => json!({}),
+            Self::Array(item) | Self::Fixed(item, _) => {
+                json!({"type":"array","items":item.metadata()})
+            }
+            Self::EntityArray => json!({"type":"array","items":{"type":"number"}}),
+            Self::Nested(schema) => schema.object_metadata(),
+            Self::Map(item) => json!({
+                "type":"object", "additionalProperties":false,
+                "patternProperties":{".*":item.metadata()}
+            }),
+            Self::Enum(variants) => json!({
+                "type":"number",
+                "enum":variants.iter().map(|(_,n)| *n).collect::<Vec<_>>(),
+                "options":{"enum_titles":variants.iter().map(|(name,_)| name).collect::<Vec<_>>()}
+            }),
+            _ => json!({"type":self.schema_type()}),
+        }
+    }
+}
+
+impl Schema {
+    /// Decorator-style JSON Schema for editors and compatibility tooling.
+    /// Use [Schema::fields] for concrete typed array widths and flags.
+    pub fn json_schema(&self) -> Json {
+        if self.is_component && self.fields.is_empty() {
+            return Json::Bool(false);
+        }
+        let mut metadata = self.object_metadata();
+        metadata["$comment"] = self.name.clone().into();
+        metadata
+    }
+
+    fn object_metadata(&self) -> Json {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for field in self.declared_fields() {
+            let mut property = field.kind.metadata();
+            if field.required {
+                required.push(&field.name);
+            }
+            if let Some(default) = &field.default {
+                property["default"] = default.to_json();
+            }
+            if field.kind != FieldType::Any && (field.nullable || !field.secondary.is_empty()) {
+                let mut types = vec![field.kind.schema_type()];
+                types.extend(field.secondary.iter().map(FieldType::schema_type));
+                if field.nullable {
+                    types.push("null");
+                }
+                property["type"] = types.into();
+            }
+            properties.insert(field.name.clone(), property);
+        }
+        if self.is_component {
+            properties.insert("type".into(), json!({"type":"string"}));
+        }
+        json!({"type":"object","additionalProperties":false,"properties":properties,"required":required})
+    }
+}

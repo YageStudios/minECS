@@ -1,0 +1,174 @@
+use super::{Field, FieldType, Schema};
+use crate::{Node, Result, Value};
+
+impl FieldType {
+    fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Any => true,
+            Self::String => matches!(value, Value::String(_) | Value::Wtf16(_)),
+            Self::Boolean => matches!(value, Value::Bool(_)),
+            Self::Enum(variants) => variants.iter().any(|(_, n)| *value == Value::Number(*n)),
+            Self::EntityArray => Self::Array(Box::new(Self::Number)).accepts(value),
+            Self::Array(item) | Self::Fixed(item, _) => {
+                let Value::Object(array) = value else {
+                    return false;
+                };
+                let Node::Array(items) = &*array.read() else {
+                    return false;
+                };
+                items.iter().all(|value| item.accepts(value))
+            }
+            Self::Nested(schema) => schema.validate(value).is_ok(),
+            Self::Map(item) => {
+                let Value::Object(object) = value else {
+                    return false;
+                };
+                match &*object.read() {
+                    Node::Array(_) => false,
+                    Node::Object(fields) => fields.iter().all(|(_, v)| item.accepts(v)),
+                    Node::Typed(items) => (0..items.len()).all(|i| item.accepts(&items.get(i))),
+                    // Map and Set have no enumerable string properties.
+                    _ => true,
+                }
+            }
+            Self::Object => {
+                matches!(value, Value::Object(o) if !matches!(&*o.read(),Node::Array(_)))
+            }
+            // Ajv is configured with strict:false. NaN and infinity are numbers.
+            _ => matches!(value, Value::Number(_)),
+        }
+    }
+}
+
+impl Field {
+    fn accepts(&self, value: &Value) -> bool {
+        (self.nullable && *value == Value::Null && !matches!(self.kind, FieldType::Enum(_)))
+            || self.kind.accepts(value)
+            || self.secondary.iter().any(|kind| kind.accepts(value))
+    }
+
+    /// Ajv compiles defaults through JSON literals. In particular object
+    /// defaults are independent copies and a typed array becomes an index map.
+    fn default_copy(&self) -> Result<Option<Value>> {
+        self.default
+            .as_ref()
+            .map(|value| {
+                Ok(match value {
+                    Value::Number(n) if !n.is_finite() => Value::Null,
+                    Value::Number(n) if *n == 0.0 => Value::Number(0.0),
+                    Value::Object(_) => Value::from_json(&value.try_to_json()?),
+                    _ => value.clone(),
+                })
+            })
+            .transpose()
+    }
+}
+
+impl Schema {
+    /// Validate a plain property bag and apply defaults in place, like
+    /// `schema.validate` with Ajv's useDefaults. Component insertion prepares
+    /// array overrides and projections before invoking this method.
+    pub fn validate(&self, value: &Value) -> Result<()> {
+        if self.is_component && self.fields.is_empty() {
+            return Ok(());
+        }
+        let Value::Object(object) = value else {
+            return Err("must be object".into());
+        };
+        if !matches!(&*object.read(), Node::Object(_)) {
+            return Err("must be object".into());
+        }
+        for field in self.declared_fields() {
+            if field.default.is_some()
+                && matches!(value.get(&field.name), None | Some(Value::Undefined))
+            {
+                if let Some(default) = field.default_copy()? {
+                    value.set(&field.name, default)?;
+                }
+            }
+        }
+
+        let mut error = None;
+        // Check every key even if one fails, since nested defaults may still
+        // change the caller's object under Ajv's allErrors setting.
+        for field in self.declared_fields() {
+            match value.get(&field.name) {
+                None | Some(Value::Undefined) => {
+                    if field.required {
+                        error = Some(format!("missing required key {}", field.name));
+                    }
+                }
+                Some(v) if !field.accepts(&v) => {
+                    error = Some(format!("invalid value for {}", field.name));
+                }
+                _ => {}
+            }
+        }
+        if let Node::Object(entries) = &*object.read() {
+            for (key, value) in entries {
+                if key == "type" && self.is_component {
+                    if !matches!(value, Value::Undefined | Value::String(_) | Value::Wtf16(_)) {
+                        error = Some("type must be string".into());
+                    }
+                } else if self.field_index(key).is_none() {
+                    error = Some(format!("unknown key {key}"));
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
+    /// None means an empty override fails validation. Indices align with
+    /// physical columns. Clone object defaults again before assigning a slot.
+    pub fn defaults(&self) -> Option<Vec<Option<Value>>> {
+        let probe: Value = Node::Object(vec![]).into();
+        self.validate(&probe).ok()?;
+        Some(
+            self.fields
+                .iter()
+                .map(|field| probe.get(&field.name))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn prepare_overrides(&self, input: &Value) -> Result<Option<Value>> {
+        let entries = match input {
+            Value::Object(object) => match &*object.read() {
+                Node::Object(fields) if !fields.is_empty() => fields.len(),
+                Node::Array(v) if !v.is_empty() => return Ok(Some(input.clone())),
+                Node::Typed(v) if !v.is_empty() => return Ok(Some(input.clone())),
+                _ => 0,
+            },
+            Value::String(s) if !s.is_empty() => return Ok(Some(input.clone())),
+            _ => 0,
+        };
+        if entries == 0 {
+            return Ok(None);
+        }
+
+        let mut output = input.clone();
+        // Typed arrays are not JS Arrays. Convert only at the boundary of
+        // array schemas, without replacing the caller's original typed value.
+        for field in &self.fields {
+            let Some(Value::Object(object)) = output.get(&field.name) else {
+                continue;
+            };
+            if field.kind.is_array() {
+                if let Node::Typed(items) = &*object.read() {
+                    if output.same(input) {
+                        let Value::Object(original) = input else {
+                            unreachable!()
+                        };
+                        output = original.read().clone().into();
+                    }
+                    output.set(&field.name, Value::array(items.values()))?;
+                    continue;
+                }
+            }
+            if let Some(projected) = Value::Object(object).projection()? {
+                output.set(&field.name, projected)?;
+            }
+        }
+        Ok(Some(output))
+    }
+}
