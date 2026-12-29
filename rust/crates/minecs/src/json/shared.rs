@@ -63,7 +63,7 @@ impl SharedPaths {
             }
             Node::Object(fields) => {
                 for (key, item) in fields {
-                    self.visit(item, child(key.clone().into()));
+                    self.visit(item, child(key.to_string().into()));
                 }
             }
             Node::Set(items) => {

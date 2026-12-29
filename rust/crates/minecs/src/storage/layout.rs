@@ -54,7 +54,7 @@ impl RawLayout {
                         return Err("minECS - cyclic store layout".into());
                     }
                     for (key, child) in properties {
-                        path.push(key.clone());
+                        path.push(key.to_string());
                         self.collect(child, path, capacity, columns, visiting)?;
                         path.pop();
                     }

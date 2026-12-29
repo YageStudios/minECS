@@ -72,27 +72,40 @@ impl Field {
 impl Schema {
     // A complete scalar bag in column order needs no projection or default
     // writes. Check names and types together to avoid repeated key searches.
-    pub(crate) fn complete_scalars(&self, input: &Value) -> bool {
+    pub(crate) fn complete_scalars<'a>(
+        &self,
+        input: &'a Value,
+    ) -> Option<std::cell::Ref<'a, [(crate::PropertyName, Value)]>> {
         let Value::Object(object) = input else {
-            return false;
+            return None;
         };
-        let Node::Object(entries) = &*object.read() else {
-            return false;
-        };
-        !self.needs_full_validation()
-            && entries.len() == self.fields.len()
-            && entries
-                .iter()
-                .zip(&self.fields)
-                .all(|((key, value), field)| {
-                    key == &field.name
-                        && key != "type"
-                        && matches!(
-                            value,
-                            Value::Number(_) | Value::Bool(_) | Value::String(_) | Value::Wtf16(_)
-                        )
-                        && field.accepts(value)
-                })
+        if self.needs_full_validation() {
+            return None;
+        }
+        std::cell::Ref::filter_map(object.read(), |node| {
+            let Node::Object(entries) = node else {
+                return None;
+            };
+            let complete = entries.len() == self.fields.len()
+                && entries
+                    .iter()
+                    .zip(&self.fields)
+                    .all(|((key, value), field)| {
+                        key == field.name.as_str()
+                            && key != "type"
+                            && !matches!(field.kind, FieldType::Fixed(..))
+                            && matches!(
+                                value,
+                                Value::Number(_)
+                                    | Value::Bool(_)
+                                    | Value::String(_)
+                                    | Value::Wtf16(_)
+                            )
+                            && field.accepts(value)
+                    });
+            complete.then_some(entries.as_slice())
+        })
+        .ok()
     }
 
     /// Validate a plain property bag and apply defaults in place, like

@@ -1,0 +1,457 @@
+{
+  "before_source": "3d0ac1f",
+  "command": "taskset -c 5 <stress> with MINECS_STRESS_N unset, fresh release-mode benchmark per sample",
+  "workload": "4,000,000 slots, seven alternating pairs starting before then after. Timings come from the Rust program. Max RSS comes from Linux wait4 ru_maxrss. Snapshots of VmRSS were read on receiving each timing line and can lag the operation slightly.",
+  "before": [
+    {
+      "timings_ms": {
+        "createWorld": 51.884,
+        "addEntity + components": 731.994,
+        "first query": 0.0,
+        "stepWorld x1": 22.594,
+        "stepWorld x5": 102.83,
+        "serialize binary": 99.007,
+        "deserialize binary (new world)": 224.595,
+        "delta serializer first (full) frame": 192.655,
+        "remove 1000 entities": 0.046,
+        "delta frame after a step": 62.842,
+        "apply delta": 34.675
+      },
+      "rss_KiB": {
+        "createWorld": 128204,
+        "addEntity + components": 293168,
+        "first query": 293168,
+        "stepWorld x1": 293168,
+        "stepWorld x5": 293168,
+        "serialize binary": 473028,
+        "deserialize binary (new world)": 770952,
+        "delta serializer first (full) frame": 1054068,
+        "remove 1000 entities": 1054068,
+        "delta frame after a step": 1187188,
+        "apply delta": 1195000
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562564
+    },
+    {
+      "timings_ms": {
+        "createWorld": 55.019,
+        "addEntity + components": 747.864,
+        "first query": 0.0,
+        "stepWorld x1": 20.191,
+        "stepWorld x5": 101.244,
+        "serialize binary": 93.931,
+        "deserialize binary (new world)": 224.339,
+        "delta serializer first (full) frame": 192.185,
+        "remove 1000 entities": 0.04,
+        "delta frame after a step": 62.79,
+        "apply delta": 34.569
+      },
+      "rss_KiB": {
+        "createWorld": 128156,
+        "addEntity + components": 293120,
+        "first query": 293120,
+        "stepWorld x1": 293120,
+        "stepWorld x5": 293120,
+        "serialize binary": 472980,
+        "deserialize binary (new world)": 770904,
+        "delta serializer first (full) frame": 1054020,
+        "remove 1000 entities": 1054020,
+        "delta frame after a step": 1187140,
+        "apply delta": 1194952
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562296
+    },
+    {
+      "timings_ms": {
+        "createWorld": 51.181,
+        "addEntity + components": 742.757,
+        "first query": 0.0,
+        "stepWorld x1": 20.209,
+        "stepWorld x5": 101.207,
+        "serialize binary": 94.209,
+        "deserialize binary (new world)": 223.342,
+        "delta serializer first (full) frame": 191.323,
+        "remove 1000 entities": 0.037,
+        "delta frame after a step": 62.296,
+        "apply delta": 34.784
+      },
+      "rss_KiB": {
+        "createWorld": 128152,
+        "addEntity + components": 293116,
+        "first query": 293116,
+        "stepWorld x1": 293116,
+        "stepWorld x5": 293116,
+        "serialize binary": 472976,
+        "deserialize binary (new world)": 770904,
+        "delta serializer first (full) frame": 1054020,
+        "remove 1000 entities": 1054020,
+        "delta frame after a step": 1187140,
+        "apply delta": 1194952
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562456
+    },
+    {
+      "timings_ms": {
+        "createWorld": 52.584,
+        "addEntity + components": 734.557,
+        "first query": 0.0,
+        "stepWorld x1": 20.274,
+        "stepWorld x5": 101.408,
+        "serialize binary": 93.497,
+        "deserialize binary (new world)": 228.092,
+        "delta serializer first (full) frame": 191.487,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 62.3,
+        "apply delta": 34.628
+      },
+      "rss_KiB": {
+        "createWorld": 128204,
+        "addEntity + components": 293168,
+        "first query": 293168,
+        "stepWorld x1": 293168,
+        "stepWorld x5": 293168,
+        "serialize binary": 473028,
+        "deserialize binary (new world)": 770956,
+        "delta serializer first (full) frame": 1054072,
+        "remove 1000 entities": 1054072,
+        "delta frame after a step": 1187192,
+        "apply delta": 1195004
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562300
+    },
+    {
+      "timings_ms": {
+        "createWorld": 51.576,
+        "addEntity + components": 727.369,
+        "first query": 0.0,
+        "stepWorld x1": 20.24,
+        "stepWorld x5": 101.637,
+        "serialize binary": 93.109,
+        "deserialize binary (new world)": 228.475,
+        "delta serializer first (full) frame": 194.623,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 62.247,
+        "apply delta": 34.78
+      },
+      "rss_KiB": {
+        "createWorld": 128204,
+        "addEntity + components": 293168,
+        "first query": 293168,
+        "stepWorld x1": 293168,
+        "stepWorld x5": 293168,
+        "serialize binary": 473028,
+        "deserialize binary (new world)": 770952,
+        "delta serializer first (full) frame": 1054068,
+        "remove 1000 entities": 1054068,
+        "delta frame after a step": 1187188,
+        "apply delta": 1195000
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562500
+    },
+    {
+      "timings_ms": {
+        "createWorld": 54.038,
+        "addEntity + components": 729.43,
+        "first query": 0.0,
+        "stepWorld x1": 20.301,
+        "stepWorld x5": 101.636,
+        "serialize binary": 93.721,
+        "deserialize binary (new world)": 229.419,
+        "delta serializer first (full) frame": 193.122,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 62.547,
+        "apply delta": 34.58
+      },
+      "rss_KiB": {
+        "createWorld": 128200,
+        "addEntity + components": 293164,
+        "first query": 293164,
+        "stepWorld x1": 293164,
+        "stepWorld x5": 293164,
+        "serialize binary": 473024,
+        "deserialize binary (new world)": 770948,
+        "delta serializer first (full) frame": 1054064,
+        "remove 1000 entities": 1054064,
+        "delta frame after a step": 1187184,
+        "apply delta": 1194996
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562352
+    },
+    {
+      "timings_ms": {
+        "createWorld": 51.993,
+        "addEntity + components": 1090.153,
+        "first query": 0.0,
+        "stepWorld x1": 20.31,
+        "stepWorld x5": 102.611,
+        "serialize binary": 94.32,
+        "deserialize binary (new world)": 230.283,
+        "delta serializer first (full) frame": 198.781,
+        "remove 1000 entities": 0.038,
+        "delta frame after a step": 63.139,
+        "apply delta": 34.14
+      },
+      "rss_KiB": {
+        "createWorld": 128192,
+        "addEntity + components": 293156,
+        "first query": 293156,
+        "stepWorld x1": 293156,
+        "stepWorld x5": 293156,
+        "serialize binary": 473016,
+        "deserialize binary (new world)": 770940,
+        "delta serializer first (full) frame": 1054056,
+        "remove 1000 entities": 1054056,
+        "delta frame after a step": 1187176,
+        "apply delta": 1194988
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1562272
+    }
+  ],
+  "after": [
+    {
+      "timings_ms": {
+        "createWorld": 0.052,
+        "addEntity + components": 549.636,
+        "first query": 0.0,
+        "stepWorld x1": 17.662,
+        "stepWorld x5": 88.583,
+        "serialize binary": 91.966,
+        "deserialize binary (new world)": 153.412,
+        "delta serializer first (full) frame": 200.796,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 67.567,
+        "apply delta": 33.634
+      },
+      "rss_KiB": {
+        "createWorld": 3244,
+        "addEntity + components": 171040,
+        "first query": 171040,
+        "stepWorld x1": 171040,
+        "stepWorld x5": 171040,
+        "serialize binary": 350964,
+        "deserialize binary (new world)": 524868,
+        "delta serializer first (full) frame": 810032,
+        "remove 1000 entities": 810032,
+        "delta frame after a step": 943156,
+        "apply delta": 950964
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318400
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.049,
+        "addEntity + components": 552.343,
+        "first query": 0.0,
+        "stepWorld x1": 17.783,
+        "stepWorld x5": 89.171,
+        "serialize binary": 92.718,
+        "deserialize binary (new world)": 155.187,
+        "delta serializer first (full) frame": 201.744,
+        "remove 1000 entities": 0.044,
+        "delta frame after a step": 66.755,
+        "apply delta": 33.496
+      },
+      "rss_KiB": {
+        "createWorld": 3252,
+        "addEntity + components": 171040,
+        "first query": 171040,
+        "stepWorld x1": 171040,
+        "stepWorld x5": 171040,
+        "serialize binary": 350964,
+        "deserialize binary (new world)": 524868,
+        "delta serializer first (full) frame": 810032,
+        "remove 1000 entities": 810032,
+        "delta frame after a step": 943156,
+        "apply delta": 950964
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318268
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.05,
+        "addEntity + components": 548.775,
+        "first query": 0.001,
+        "stepWorld x1": 17.707,
+        "stepWorld x5": 88.582,
+        "serialize binary": 91.972,
+        "deserialize binary (new world)": 155.295,
+        "delta serializer first (full) frame": 201.598,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 66.576,
+        "apply delta": 34.001
+      },
+      "rss_KiB": {
+        "createWorld": 3244,
+        "addEntity + components": 171040,
+        "first query": 171040,
+        "stepWorld x1": 171040,
+        "stepWorld x5": 171040,
+        "serialize binary": 350964,
+        "deserialize binary (new world)": 524868,
+        "delta serializer first (full) frame": 810032,
+        "remove 1000 entities": 810032,
+        "delta frame after a step": 943156,
+        "apply delta": 950964
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318608
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.05,
+        "addEntity + components": 551.765,
+        "first query": 0.0,
+        "stepWorld x1": 17.732,
+        "stepWorld x5": 88.657,
+        "serialize binary": 93.265,
+        "deserialize binary (new world)": 158.754,
+        "delta serializer first (full) frame": 200.789,
+        "remove 1000 entities": 0.038,
+        "delta frame after a step": 66.841,
+        "apply delta": 34.187
+      },
+      "rss_KiB": {
+        "createWorld": 3372,
+        "addEntity + components": 171168,
+        "first query": 171168,
+        "stepWorld x1": 171168,
+        "stepWorld x5": 171168,
+        "serialize binary": 351028,
+        "deserialize binary (new world)": 524932,
+        "delta serializer first (full) frame": 810096,
+        "remove 1000 entities": 810096,
+        "delta frame after a step": 943220,
+        "apply delta": 951028
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318528
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.053,
+        "addEntity + components": 552.269,
+        "first query": 0.0,
+        "stepWorld x1": 17.672,
+        "stepWorld x5": 88.598,
+        "serialize binary": 92.734,
+        "deserialize binary (new world)": 154.431,
+        "delta serializer first (full) frame": 202.06,
+        "remove 1000 entities": 0.04,
+        "delta frame after a step": 67.649,
+        "apply delta": 33.601
+      },
+      "rss_KiB": {
+        "createWorld": 3376,
+        "addEntity + components": 171172,
+        "first query": 171172,
+        "stepWorld x1": 171172,
+        "stepWorld x5": 171172,
+        "serialize binary": 351032,
+        "deserialize binary (new world)": 524932,
+        "delta serializer first (full) frame": 810096,
+        "remove 1000 entities": 810096,
+        "delta frame after a step": 943220,
+        "apply delta": 951028
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318400
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.052,
+        "addEntity + components": 555.159,
+        "first query": 0.0,
+        "stepWorld x1": 17.714,
+        "stepWorld x5": 88.616,
+        "serialize binary": 93.185,
+        "deserialize binary (new world)": 154.196,
+        "delta serializer first (full) frame": 202.023,
+        "remove 1000 entities": 0.039,
+        "delta frame after a step": 67.905,
+        "apply delta": 33.788
+      },
+      "rss_KiB": {
+        "createWorld": 3272,
+        "addEntity + components": 171068,
+        "first query": 171068,
+        "stepWorld x1": 171068,
+        "stepWorld x5": 171068,
+        "serialize binary": 350992,
+        "deserialize binary (new world)": 524892,
+        "delta serializer first (full) frame": 810056,
+        "remove 1000 entities": 810056,
+        "delta frame after a step": 943180,
+        "apply delta": 950988
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318492
+    },
+    {
+      "timings_ms": {
+        "createWorld": 0.055,
+        "addEntity + components": 548.676,
+        "first query": 0.0,
+        "stepWorld x1": 17.691,
+        "stepWorld x5": 88.66,
+        "serialize binary": 93.029,
+        "deserialize binary (new world)": 156.22,
+        "delta serializer first (full) frame": 201.813,
+        "remove 1000 entities": 0.04,
+        "delta frame after a step": 68.506,
+        "apply delta": 33.661
+      },
+      "rss_KiB": {
+        "createWorld": 3244,
+        "addEntity + components": 171040,
+        "first query": 171040,
+        "stepWorld x1": 171040,
+        "stepWorld x5": 171040,
+        "serialize binary": 350964,
+        "deserialize binary (new world)": 524868,
+        "delta serializer first (full) frame": 810032,
+        "remove 1000 entities": 810032,
+        "delta frame after a step": 943156,
+        "apply delta": 950964
+      },
+      "Full bytes": 184055096,
+      "Delta bytes": 71994204,
+      "verified": true,
+      "max_rss_KiB": 1318400
+    }
+  ]
+}

@@ -97,6 +97,28 @@ The array, nested schema and map decorators overwrite an earlier type declaratio
 
 Out-of-range accessor reads of typed fields return undefined, or false for a boolean. Scalar writes to those slots have no effect. Fixed-array writes fail on the missing view. Dynamic fields are ordinary JavaScript arrays. Rust keeps writes beyond the last slot in a sparse list to avoid allocating up to an arbitrary id. These writes never create an entity. Only declared fields can be assigned through `write_named`. String indexing through `Value::get` returns a single UTF-16 code unit. See [accessor errors](../parity/fixtures/accessor-errors.json).
 
+## Validated input and property names
+
+When a property bag supplies every scalar in physical order, validation can
+lend that ordered list directly to the store. All keys and logical values
+must match before any write. The store then replaces every column once and
+drops the input borrow before lifecycle hooks run. Unordered keys, defaults,
+null, undefined, fixed arrays, graph projections and explicit `type` keys
+use the ordinary validation and initialization rules. The earlier reset
+and partial-write semantics apply on this path.
+
+Use `Value::object` with borrowed or owned strings. In low-level
+`Node::Object` entries a `PropertyName` stores short UTF-8 names inline
+(up to 22 bytes on 64-bit systems or 10 on wasm32). Longer names use a
+boxed string. Construct a key with `.into()` and inspect it with
+`.as_str()`. Numbered keys sort first. Repeated names take their last
+value without moving from their first position. The [allocation measurements](../parity/reports/construction-profile.json)
+include both ordinary and generated workloads.
+
+A [dynamic column](DYNAMIC.md) keeps a compact page index. The first
+concrete value allocates storage for its group of 16 slots. Untouched slots
+read as undefined, including when a neighboring value populates the page.
+
 ## JS values and wire compatibility
 
 Use `Value::object` for JS key order. `get` returns `None` for a missing property. A present `Value::Undefined`, `Value::Null` and a sparse array's `Value::Hole` remain distinct. `Value::same` follows `Object.is`, including the two signs of zero and NaN. `Value::from_utf16` retains unpaired code units in `Wtf16`. Object keys and schema names require valid Rust strings.

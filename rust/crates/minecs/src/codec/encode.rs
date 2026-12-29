@@ -7,11 +7,11 @@ use std::collections::HashMap;
 /// sends the definitions it used, in order of first use in that payload.
 #[derive(Clone, Default)]
 pub(crate) struct ShapeTable {
-    keys: Vec<Vec<String>>,
+    keys: Vec<Vec<crate::PropertyName>>,
 }
 
 impl ShapeTable {
-    fn intern(&mut self, pairs: &[(String, Value)]) -> Option<usize> {
+    fn intern(&mut self, pairs: &[(crate::PropertyName, Value)]) -> Option<usize> {
         if pairs.is_empty() || pairs.len() > MAX_SHAPE_KEYS {
             return None;
         }

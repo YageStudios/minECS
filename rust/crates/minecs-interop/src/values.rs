@@ -89,7 +89,7 @@ fn decode_inner(input: &Json, seen: &mut Vec<Object>) -> Result<Value> {
             Json::Object(props) => Node::Object(
                 props
                     .iter()
-                    .map(|(key, v)| Ok((key.clone(), child(v)?)))
+                    .map(|(key, v)| Ok((key.into(), child(v)?)))
                     .collect::<Result<_>>()?,
             ),
             _ => return Err("expected a compound value".into()),
@@ -133,13 +133,13 @@ impl Encoder {
                         if entries.iter().any(|(key, _)| key == "$") {
                             let entries = entries
                                 .iter()
-                                .map(|(k, v)| json!([k, self.encode(v)]))
+                                .map(|(k, v)| json!([k.as_str(), self.encode(v)]))
                                 .collect::<Vec<_>>();
                             return json!({"$":"object","entries":entries});
                         }
                         let props: Map<_, _> = entries
                             .iter()
-                            .map(|(k, v)| (k.clone(), self.encode(v)))
+                            .map(|(k, v)| (k.to_string(), self.encode(v)))
                             .collect();
                         Json::Object(props)
                     }

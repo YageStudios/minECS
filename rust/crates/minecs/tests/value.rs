@@ -306,3 +306,43 @@ fn string_properties_address_utf16_units_including_unpaired_surrogates() {
         "Cannot create property '4' on string 'A🚀B'"
     );
 }
+
+#[test]
+fn collecting_properties_matches_assigning_keys_in_source_order() -> minecs::Result<()> {
+    let mut state = 0x77c4_db19u32;
+    let keys = [
+        "1",
+        "0001",
+        "2147483648",
+        "4294967294",
+        "4294967295",
+        "",
+        "02",
+        "-1",
+        "Z",
+        "a",
+        "1234567890123456789012",
+        "12345678901234567890123",
+        "position 🚀",
+        "1🚀",
+        "ééééééééééé",
+        "éééééééééééé",
+        "😀",
+    ];
+    for length in 0..100 {
+        let expected = Value::object(Vec::<(String, Value)>::new());
+        let mut properties = Vec::new();
+        for index in 0..length {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let key = keys[state as usize % keys.len()];
+            expected.set(key, index.into())?;
+            properties.push((key, Value::from(index)));
+        }
+        let collected = Value::object(properties);
+        assert_eq!(collected.stringify()?, expected.stringify()?);
+        for key in keys {
+            assert_eq!(collected.get(key), expected.get(key));
+        }
+    }
+    Ok(())
+}

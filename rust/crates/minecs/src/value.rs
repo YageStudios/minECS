@@ -2,6 +2,10 @@
 //! Numeric component columns do not store these values.
 
 mod graph;
+mod property;
+pub use property::PropertyName;
+pub(crate) use property::index_key;
+use property::{ordered_properties, set_property};
 mod json;
 mod number;
 
@@ -54,33 +58,12 @@ impl Value {
     }
 
     /// Construct an ordered property bag with JS index ordering and last-write wins.
-    pub fn object<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Self {
-        // World snapshots supply thousands of integer keys, sometimes out
-        // of order after swap-removal. Sort once instead of maintaining the
-        // ordered prefix (and scanning it for duplicate keys) on each insert.
-        let mut indices = Vec::new();
-        let mut names = Vec::new();
-        for (key, value) in fields {
-            let key = key.into();
-            if index_key(&key).is_some() {
-                indices.push((key, value));
-            } else {
-                set_property(&mut names, key, value);
-            }
-        }
-        if indices.is_empty() {
-            return Node::Object(names).into();
-        }
-        indices.sort_by_key(|(key, _)| index_key(key));
-        indices.dedup_by(|later, first| {
-            if later.0 != first.0 {
-                return false;
-            }
-            std::mem::swap(&mut first.1, &mut later.1);
-            true
-        });
-        indices.append(&mut names);
-        Node::Object(indices).into()
+    pub fn object<K: Into<PropertyName>>(fields: impl IntoIterator<Item = (K, Value)>) -> Self {
+        let entries: Vec<_> = fields
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect();
+        Node::Object(ordered_properties(entries)).into()
     }
 
     /// Create an array. Include Value::Hole explicitly to make it sparse.
@@ -169,7 +152,7 @@ impl Value {
             value
         };
         match &mut *object.write() {
-            Node::Object(entries) => set_property(entries, key.to_owned(), value),
+            Node::Object(entries) => set_property(entries, key.into(), value),
             Node::Array(items) if key == "length" => {
                 let n = value.to_number()?;
                 if n != n as u32 as f64 {
@@ -371,29 +354,6 @@ fn grow_array(items: &mut Vec<Value>, length: usize) -> Result<()> {
         .map_err(|_| "Invalid array length")?;
     items.resize(length, Value::Hole);
     Ok(())
-}
-
-/// Canonical array-index keys precede string keys in Object.keys, in ascending order.
-pub(crate) fn index_key(key: &str) -> Option<usize> {
-    if key.is_empty()
-        || !key.as_bytes()[0].is_ascii_digit()
-        || (key.starts_with('0') && key.len() > 1)
-    {
-        return None;
-    }
-    let i = key.parse::<u32>().ok()?;
-    (i != u32::MAX).then_some(i as usize)
-}
-
-fn set_property(fields: &mut Vec<(String, Value)>, key: String, value: Value) {
-    if let Some((_, v)) = fields.iter_mut().find(|(k, _)| *k == key) {
-        *v = value;
-    } else if let Some(i) = index_key(&key) {
-        let position = fields.partition_point(|(k, _)| index_key(k).is_some_and(|x| x < i));
-        fields.insert(position, (key, value));
-    } else {
-        fields.push((key, value));
-    }
 }
 
 impl From<&str> for Value {

@@ -46,7 +46,7 @@ fn write_json(
                                 out.push(',');
                             }
                             first = false;
-                            out.push_str(&serde_json::to_string(key).unwrap());
+                            out.push_str(&serde_json::to_string(key.as_str()).unwrap());
                             out.push(':');
                             write_json(item, out, active)
                         })?;

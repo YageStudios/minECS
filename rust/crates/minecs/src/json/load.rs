@@ -13,7 +13,10 @@ pub(super) fn array(value: &Value) -> Result<Vec<Value>> {
 pub(super) fn entries(value: &Value) -> Result<Vec<(String, Value)>> {
     if let Value::Object(o) = value {
         if let Node::Object(fields) = &*o.read() {
-            return Ok(fields.clone());
+            return Ok(fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect());
         }
     }
     Err("minECS - expected object in JSON payload".into())

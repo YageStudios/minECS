@@ -57,7 +57,7 @@ impl Value {
                         let mut map = Map::new();
                         for (key, value) in entries {
                             value.json_property(active, |value, active| {
-                                map.insert(key.clone(), value.json_inner(active)?);
+                                map.insert(key.to_string(), value.json_inner(active)?);
                                 Ok(())
                             })?;
                         }

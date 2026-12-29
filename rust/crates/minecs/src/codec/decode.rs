@@ -168,7 +168,8 @@ impl DecodeTable {
                         let (mut fields, budget) = container(n, budget);
                         for _ in 0..n {
                             let key = reader.text()?;
-                            fields.push((key, self.decode(reader, held, depth + 1, budget)?));
+                            fields
+                                .push((key.into(), self.decode(reader, held, depth + 1, budget)?));
                         }
                         Node::Object(fields)
                     }
@@ -180,7 +181,8 @@ impl DecodeTable {
                             .clone();
                         let (mut fields, budget) = container(keys.len(), budget);
                         for key in keys {
-                            fields.push((key, self.decode(reader, held, depth + 1, budget)?));
+                            fields
+                                .push((key.into(), self.decode(reader, held, depth + 1, budget)?));
                         }
                         Node::Object(fields)
                     }

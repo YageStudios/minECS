@@ -11,6 +11,12 @@ pub use typed::{NumericType, TypedArray};
 
 use crate::{Result, Schema, Value};
 
+pub(crate) enum Prepared<'a> {
+    Defaults,
+    Overrides(Value),
+    Ordered(std::cell::Ref<'a, [(crate::PropertyName, Value)]>),
+}
+
 /// Every component has its own store, including empty tags. Stores are local
 /// to a world. Removing membership alone never clears the underlying values.
 #[derive(Clone, Debug)]
@@ -71,24 +77,24 @@ impl Store {
 
     // Invalid overrides do not mark columns dirty. World marks them only
     // after this phase succeeds, before potentially fallible array writes.
-    pub(crate) fn prepare(
+    pub(crate) fn prepare<'a>(
         &self,
         schema: &Schema,
         eid: u32,
-        overrides: &Value,
-    ) -> Result<Option<Value>> {
+        overrides: &'a Value,
+    ) -> Result<Prepared<'a>> {
         if eid as usize >= self.capacity {
             return Err("minECS - entity does not exist in the world.".into());
         }
         // A required dynamic "type" can reject input despite owning no column.
         if self.is_tag() && !schema.needs_full_validation() {
-            return Ok(None);
+            return Ok(Prepared::Defaults);
         }
         if self.layout.is_some() {
             return Err("minECS - raw store layout has no component schema".into());
         }
-        if schema.complete_scalars(overrides) {
-            return Ok(Some(overrides.clone()));
+        if let Some(fields) = schema.complete_scalars(overrides) {
+            return Ok(Prepared::Ordered(fields));
         }
         let input = schema.prepare_overrides(overrides)?;
         let invalid = || {
@@ -103,16 +109,27 @@ impl Store {
             return Err(invalid());
         }
 
-        Ok(input)
+        Ok(input.map_or(Prepared::Defaults, Prepared::Overrides))
     }
 
     pub(crate) fn write_prepared(
         &mut self,
         schema: &Schema,
         eid: u32,
-        input: Option<Value>,
+        input: Prepared<'_>,
         reset: bool,
     ) -> Result<()> {
+        // Every field is present and validated in physical order. No reset
+        // or second property lookup is needed for fully replaced scalars.
+        if let Prepared::Ordered(entries) = input {
+            for (column, (_, value)) in self.columns.iter_mut().zip(entries.iter()) {
+                match value {
+                    Value::Number(n) if column.kind().is_some() => column.set_number(eid, *n),
+                    _ => column.initialize(eid, value.clone())?,
+                }
+            }
+            return Ok(());
+        }
         if reset {
             for (column, field) in self.columns.iter_mut().zip(&schema.fields) {
                 if column.kind().is_none() || column.is_fixed() || field.default.is_none() {
@@ -120,7 +137,7 @@ impl Store {
                 }
             }
         }
-        if let Some(input) = input {
+        if let Prepared::Overrides(input) = input {
             for (i, (field, column)) in schema.fields.iter().zip(&mut self.columns).enumerate() {
                 if schema.is_type_column(i) {
                     continue;

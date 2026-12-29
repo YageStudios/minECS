@@ -14,7 +14,7 @@ pub enum Node {
     /// Elements in index order. A missing index holds Value::Hole.
     Array(Vec<Value>),
     /// Enumerable property pairs in JS key order.
-    Object(Vec<(String, Value)>),
+    Object(Vec<(crate::PropertyName, Value)>),
     /// Insertion-ordered entries, including object keys.
     Map(Vec<(Value, Value)>),
     /// Insertion-ordered set elements.

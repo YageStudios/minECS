@@ -320,12 +320,14 @@ impl World {
     }
 
     /// Numeric fast paths require the appropriate column kind and an allocated slot.
-    #[inline]
+    // Inlining these two methods lets generated constant addresses participate
+    // in loop optimization even when the caller is in another crate.
+    #[inline(always)]
     pub fn number(&self, cid: usize, eid: u32, field: usize) -> f64 {
         self.components[cid].as_ref().unwrap().store.columns[field].number(eid)
     }
     /// Store a JS number with the column's conversion and mark it for delta consumers.
-    #[inline]
+    #[inline(always)]
     pub fn set_number(&mut self, cid: usize, eid: u32, field: usize, value: f64) {
         self.components[cid].as_mut().unwrap().store.columns[field].set_number(eid, value);
         self.tracking.mark(cid, field, eid);
