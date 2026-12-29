@@ -297,15 +297,17 @@ fn tag_unbound_key_and_reserved_declaration_use_dynamic_validation() -> Result<(
 }
 
 #[test]
-fn dynamic_layout_checks_include_fixed_width_and_storage() -> Result<()> {
-    for replacement in [
-        FieldType::Fixed(Box::new(FieldType::Int16), 3),
-        FieldType::Fixed(Box::new(FieldType::Int8), 2),
-        FieldType::Array(Box::new(FieldType::Int16)),
+fn layout_checks_include_boolean_accessors_fixed_width_and_storage() -> Result<()> {
+    for (name, replacement) in [
+        // A numeric byte has the same physical width as the boolean it replaces.
+        ("active", FieldType::Uint8),
+        ("gridData", FieldType::Fixed(Box::new(FieldType::Int16), 3)),
+        ("gridData", FieldType::Fixed(Box::new(FieldType::Int8), 2)),
+        ("gridData", FieldType::Array(Box::new(FieldType::Int16))),
     ] {
         let mut registry = Registry::new();
         let [_, mut mixed, _, _] = fixtures::edge_cases();
-        mixed.add_field(Field::new("gridData", replacement));
+        mixed.add_field(Field::new(name, replacement));
         registry.register(mixed)?;
         let world = registry.create_world(1, Default::default())?;
         assert!(Mixed::bind(&world).is_err());
@@ -343,6 +345,74 @@ fn constructor_releases_input_before_entering_live_callbacks() -> Result<()> {
     assert_eq!(world.get(packed.handle_y(), eid), -128i8);
     packed.set_x(&mut world, eid, 16_777_217.);
     assert_eq!(world.get(packed.handle_x(), eid), 16_777_216f32);
+    Ok(())
+}
+
+#[test]
+fn duplicate_and_invalid_insertions_do_not_inspect_the_input() -> Result<()> {
+    let mut world = registry()?.create_world(2, WorldOptions::default())?;
+    let packed = numeric::Packed::bind(&world)?;
+    let eid = world.add_entity()?;
+    packed.add(&mut world, eid, numeric::PackedRow { x: 4., y: 5. })?;
+    let input = Value::object([("x", 1.into()), ("y", 2.into())]);
+    let Value::Object(object) = &input else {
+        unreachable!();
+    };
+    // Like a throwing JS getter, a live exclusive borrow catches accidental
+    // reads before the world checks liveness and existing membership.
+    let _guard = object.write();
+    for (target, expected) in [
+        (eid, Ok(())),
+        (
+            123,
+            Err("minECS - entity does not exist in the world.".into()),
+        ),
+    ] {
+        assert_eq!(
+            world.add_component(packed.id(), target, &input, true),
+            expected
+        );
+        assert_eq!(packed.add_value(&mut world, target, &input, true), expected);
+    }
+    assert_eq!(packed.get_x(&world, eid), 4.);
+    assert_eq!(packed.get_y(&world, eid), 5.);
+    Ok(())
+}
+
+#[test]
+fn projected_numeric_inputs_write_through_once_even_on_failure() -> Result<()> {
+    let mut world = registry()?.create_world(3, WorldOptions::default())?;
+    let packed = numeric::Packed::bind(&world)?;
+    for value in [0.25.into(), "bad".into(), Value::Null] {
+        let source = Value::object([("calls", 0.into()), ("value", value.clone())]);
+        let projection = minecs::Node::Projected {
+            source: source.clone(),
+            to_json: |source| {
+                let calls = source.get("calls").unwrap().to_number()?;
+                source.set("calls", (calls + 1.).into())?;
+                Ok(source.get("value").unwrap())
+            },
+        };
+        let data = Value::object([("x", projection.into()), ("y", 257.into())]);
+        let eid = world.add_entity()?;
+        let result = packed.add_value(&mut world, eid, &data, true);
+        assert_eq!(source.get("calls"), Some(1.into()));
+        assert_eq!(data.get("x"), Some(value));
+        if eid == 0 {
+            result?;
+            assert!(world.has_component(packed.id(), eid));
+            assert_eq!(packed.get_x(&world, eid), 0.25);
+            assert_eq!(packed.get_y(&world, eid), 1.);
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                format!("Invalid schema for component Packed on entity {eid}")
+            );
+            assert!(!world.has_component(packed.id(), eid));
+            assert_eq!(packed.get_x(&world, eid), 0.);
+            assert_eq!(packed.get_y(&world, eid), 0.);
+        }
+    }
     Ok(())
 }
 

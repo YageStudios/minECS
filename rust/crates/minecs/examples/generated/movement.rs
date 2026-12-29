@@ -66,7 +66,11 @@ impl Position {
         data: &ecs::Value,
         reset: bool,
     ) -> ecs::Result<()> {
-        if reset {
+        if reset
+            && world.entity_exists(eid)
+            && world.is_component_registered(self.id())
+            && !world.has_component(self.id(), eid)
+        {
             if let Some(row) = Self::complete_row(data) {
                 return self.add(world, eid, row);
             }
@@ -170,7 +174,11 @@ impl Velocity {
         data: &ecs::Value,
         reset: bool,
     ) -> ecs::Result<()> {
-        if reset {
+        if reset
+            && world.entity_exists(eid)
+            && world.is_component_registered(self.id())
+            && !world.has_component(self.id(), eid)
+        {
             if let Some(row) = Self::complete_row(data) {
                 return self.add(world, eid, row);
             }
