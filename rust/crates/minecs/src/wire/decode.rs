@@ -58,6 +58,7 @@ pub(super) fn load(world: &mut World, bytes: &[u8], delta: bool) -> Result<()> {
 
     let previous_entities = (prefix.version < 6 && delta).then(|| world.entities.dense.clone());
     world.apply_header(&header, delta)?;
+    let rebuild = world.restore_queries(&header, delta);
     if let Some(previous) = previous_entities {
         // Legacy deltas do not carry mask changes for deleted entities.
         for eid in previous {
@@ -74,6 +75,9 @@ pub(super) fn load(world: &mut World, bytes: &[u8], delta: bool) -> Result<()> {
         read_columns(world, &mut reader, prefix.wide, delta)?;
     } else {
         read_legacy(world, &mut reader)?;
+    }
+    if rebuild {
+        world.rebuild_query_links()?;
     }
     world.recompute_unseen_queries(&header);
     world.received = if prefix.version >= 6 && delta {

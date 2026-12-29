@@ -217,7 +217,11 @@ impl World {
         if let Some(shared) = value.get("shared") {
             self.link_shared(&shared)?;
         }
+        let rebuild = self.restore_queries(&h, false);
         self.recompute_unseen_queries(&h);
+        if rebuild {
+            self.rebuild_query_links()?;
+        }
         Ok(())
     }
 }

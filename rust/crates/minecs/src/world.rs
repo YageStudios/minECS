@@ -24,7 +24,7 @@ pub struct World {
     pub(crate) order: Vec<usize>,
     pub(crate) queries: Vec<Query>,
     pub(crate) dirty: Vec<usize>,
-    pub(crate) stale: HashSet<u32>,
+    pub(crate) stale: Option<HashSet<u32>>,
     pub(crate) systems: Vec<Instance>,
     pub(crate) drawing: bool,
     pub(crate) draw_result: Vec<u32>,
@@ -51,7 +51,7 @@ impl World {
             order: Vec::new(),
             queries: Vec::new(),
             dirty: Vec::new(),
-            stale: HashSet::new(),
+            stale: Some(HashSet::new()),
             systems: Vec::new(),
             drawing: false,
             draw_result: Vec::new(),
@@ -121,6 +121,31 @@ impl World {
         Ok(())
     }
 
+    // After loading a packet, TypeScript discovers disabled membership at
+    // the first removal. The first pass has already detached queries reached
+    // through any active bit of this id, so those do not make it stale.
+    fn find_stale(&self, removing: u32) -> HashSet<u32> {
+        let mut stale = HashSet::new();
+        for q in &self.queries {
+            for &eid in &q.members.dense {
+                if eid == u32::MAX || q.matches(&self.masks, eid) || q.to_remove.has(eid) {
+                    continue;
+                }
+                if eid == removing
+                    && q.masks.iter().any(|(&generation, &bits)| {
+                        self.masks
+                            .get(generation)
+                            .is_some_and(|row| row[eid as usize] & bits != 0)
+                    })
+                {
+                    continue;
+                }
+                stale.insert(eid);
+            }
+        }
+        stale
+    }
+
     /// Cleanup runs while components are still accessible. Hooks can recursively
     /// remove an entity or join another query, so re-check before releasing the id.
     pub fn remove_entity(&mut self, eid: u32) -> Result<()> {
@@ -129,7 +154,10 @@ impl World {
         }
         loop {
             let mut cleanup = Vec::new();
-            let stale = self.stale.contains(&eid);
+            if self.stale.is_none() {
+                self.stale = Some(self.find_stale(eid));
+            }
+            let stale = self.stale.as_ref().is_some_and(|ids| ids.contains(&eid));
             for index in 0..self.queries.len() {
                 let q = &self.queries[index];
                 // Empty queries never receive component notifications.
@@ -156,7 +184,9 @@ impl World {
             masks[eid as usize] = 0;
         }
         self.tracking.mark_mask(eid);
-        self.stale.remove(&eid);
+        if let Some(ids) = &mut self.stale {
+            ids.remove(&eid);
+        }
         Ok(())
     }
 

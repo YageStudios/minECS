@@ -100,7 +100,7 @@ impl World {
             q.dirty = false;
         }
         self.dirty.clear();
-        self.stale.clear();
+        self.stale = None;
         self.received = None;
         self.tracking.resync();
     }
@@ -162,7 +162,7 @@ impl World {
         self.bitflag = h.bitflag;
         self.entity_cursor = h.entity_cursor;
         self.removed.clone_from(&h.removed);
-        self.stale.clear();
+        self.stale = None;
         if delta {
             self.entities.sync(&h.dense);
         } else {
@@ -214,11 +214,15 @@ impl World {
                 row.resize(h.size as usize, 0);
             }
         }
-        self.restore_queries(h, delta);
         Ok(())
     }
 
-    fn restore_queries(&mut self, h: &Header, delta: bool) {
+    pub(crate) fn restore_queries(&mut self, h: &Header, delta: bool) -> bool {
+        let rebuild = !self
+            .queries
+            .iter()
+            .map(|q| &q.name)
+            .eq(h.queries.iter().map(|q| &q.name));
         let mut previous = std::mem::take(&mut self.queries);
         self.dirty.clear();
         for data in &h.queries {
@@ -267,13 +271,17 @@ impl World {
                 self.queries.push(q);
             }
         }
-        for c in self.components.iter_mut().flatten() {
-            c.queries.clear();
-        }
         for (index, q) in self.queries.iter().enumerate() {
             for &id in &q.systems {
                 self.systems[id].query = index;
             }
+        }
+        rebuild
+    }
+
+    pub(crate) fn rebuild_query_links(&mut self) -> Result<()> {
+        for c in self.components.iter_mut().flatten() {
+            c.queries.clear();
         }
         // Lazily created queries come after the sorted system queries.
         for bound in [true, false] {
@@ -282,17 +290,21 @@ impl World {
                     continue;
                 }
                 for name in q.query_key.split('|') {
-                    if let Ok(cid) = self.component_id(name) {
-                        if let Some(c) = self.components[cid].as_mut() {
-                            c.queries.push(index);
-                        }
-                    }
+                    // The reference also splits an empty query key. A new
+                    // binding for it fails after the entity data was restored.
+                    let component = self
+                        .component_id(name)
+                        .ok()
+                        .and_then(|cid| self.components[cid].as_mut())
+                        .ok_or("Cannot read properties of undefined (reading 'queries')")?;
+                    component.queries.push(index);
                 }
             }
             if bound {
                 self.sort_component_queries();
             }
         }
+        Ok(())
     }
 
     pub(crate) fn recompute_unseen_queries(&mut self, h: &Header) {
@@ -315,13 +327,6 @@ impl World {
             for &eid in &self.entities.dense {
                 if q.matches(&self.masks, eid) {
                     q.members.add(eid);
-                }
-            }
-        }
-        for q in &self.queries {
-            for &eid in &q.members.dense {
-                if !q.matches(&self.masks, eid) && !q.to_remove.has(eid) {
-                    self.stale.insert(eid);
                 }
             }
         }

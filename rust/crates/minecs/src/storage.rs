@@ -2,9 +2,11 @@
 
 mod column;
 mod handle;
+mod layout;
 mod typed;
 pub use column::Column;
 pub use handle::{ComponentHandle, FieldHandle, Scalar};
+pub use layout::{RawField, RawLayout};
 pub use typed::{NumericType, TypedArray};
 
 use crate::{Result, Schema, Value};
@@ -16,6 +18,7 @@ pub struct Store {
     pub columns: Vec<Column>,
     capacity: usize,
     defaults: Option<Vec<Option<Value>>>,
+    layout: Option<RawLayout>,
 }
 
 impl Store {
@@ -29,6 +32,7 @@ impl Store {
             columns,
             capacity,
             defaults: schema.defaults(),
+            layout: None,
         })
     }
 
@@ -36,17 +40,34 @@ impl Store {
         self.capacity
     }
     pub fn is_tag(&self) -> bool {
-        self.columns.is_empty()
+        self.layout
+            .as_ref()
+            .map_or_else(|| self.columns.is_empty(), |l| l.tag)
     }
 
     /// Validate before resetting. A too-long TypedArray assignment is a
     /// separate write error: earlier columns may already have been updated.
     pub fn add(&mut self, schema: &Schema, eid: u32, overrides: &Value, reset: bool) -> Result<()> {
+        let input = self.prepare(schema, eid, overrides)?;
+        self.write_prepared(schema, eid, input, reset)
+    }
+
+    // Invalid overrides do not mark columns dirty. World marks them only
+    // after this phase succeeds, before potentially fallible array writes.
+    pub(crate) fn prepare(
+        &self,
+        schema: &Schema,
+        eid: u32,
+        overrides: &Value,
+    ) -> Result<Option<Value>> {
         if eid as usize >= self.capacity {
             return Err("minECS - entity does not exist in the world.".into());
         }
         if self.is_tag() {
-            return Ok(());
+            return Ok(None);
+        }
+        if self.layout.is_some() {
+            return Err("minECS - raw store layout has no component schema".into());
         }
         let input = schema.prepare_overrides(overrides)?;
         let invalid = || {
@@ -61,6 +82,16 @@ impl Store {
             return Err(invalid());
         }
 
+        Ok(input)
+    }
+
+    pub(crate) fn write_prepared(
+        &mut self,
+        schema: &Schema,
+        eid: u32,
+        input: Option<Value>,
+        reset: bool,
+    ) -> Result<()> {
         if reset {
             for (column, field) in self.columns.iter_mut().zip(&schema.fields) {
                 if column.kind().is_none() || column.is_fixed() || field.default.is_none() {
@@ -119,10 +150,13 @@ impl Store {
                 return Err("minECS - component column is too large".into());
             }
         }
+        self.capacity = capacity;
+        if let Some(layout) = &self.layout {
+            return layout.resize(&mut self.columns, capacity);
+        }
         for column in &mut self.columns {
             column.resize(capacity);
         }
-        self.capacity = capacity;
         Ok(())
     }
 }

@@ -128,12 +128,13 @@ impl World {
             return Ok(());
         }
         let c = self.components[cid].as_mut().unwrap();
-        let result = c.store.add(&self.schemas[cid], eid, overrides, reset);
+        let input = c.store.prepare(&self.schemas[cid], eid, overrides)?;
         // A fixed-array copy can fail after earlier fields have changed.
         for field in 0..c.store.columns.len() {
             self.tracking.mark(cid, field, eid);
         }
-        result?;
+        c.store
+            .write_prepared(&self.schemas[cid], eid, input, reset)?;
         self.masks[c.generation][eid as usize] |= c.bitflag;
         self.tracking.mark_mask(eid);
         self.update_queries(cid, eid)
@@ -147,7 +148,9 @@ impl World {
         let (generation, bit) = self.component_layout(cid);
         self.masks[generation][eid as usize] &= !bit;
         self.tracking.mark_mask(eid);
-        self.stale.insert(eid);
+        if let Some(ids) = &mut self.stale {
+            ids.insert(eid);
+        }
         Ok(())
     }
 
