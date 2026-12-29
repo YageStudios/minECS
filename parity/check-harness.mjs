@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { difference, minimize, traceText } from "./compare.mjs";
+import { checkObservation, difference, minimize, traceText } from "./compare.mjs";
 import { randomized, simulation } from "./generators/operations.mjs";
 import { multiWorld } from "./generators/multi-world.mjs";
+import { lockstep } from "./generators/lockstep.mjs";
 import { compileReference } from "./reference.mjs";
 
 const make = await compileReference();
@@ -83,6 +84,64 @@ test("a generated negative zero survives stdin and reduced fixture serialization
   assert.ok(Object.is(op.data.y, -0));
   assert.deepEqual(JSON.parse(traceText(op)).data.y, { $: "-0" });
   assert.deepEqual(JSON.parse(traceText([NaN, Infinity, -Infinity])), [{ $: "nan" }, { $: "inf" }, { $: "-inf" }]);
+});
+
+test("matching errors or stale local worlds cannot satisfy an explicit lockstep checkpoint", () => {
+  const action = { expectError: null, matchWorlds: ["typed"] };
+  assert.deepEqual(checkObservation(action, { error: "stale packet" }), {
+    direction: "trace ↔ result",
+    path: ".error",
+    expected: null,
+    actual: "stale packet",
+  });
+  assert.deepEqual(checkObservation(action, { worlds: { main: { frame: 2 }, typed: { frame: 1 } } }), {
+    direction: "main ↔ typed",
+    path: ".worlds.typed.frame",
+    expected: 2,
+    actual: 1,
+  });
+  assert.equal(checkObservation({ expectError: "invalid" }, { error: "invalid" }), undefined);
+});
+
+test("every lockstep action checks two delta streams and both restored snapshots", () => {
+  const run = make();
+  const saved = new Map();
+  let ticks = 0,
+    invalid = 0,
+    actions = 0,
+    snapshots = 0,
+    packets = 0,
+    patches = 0;
+  for (const op of lockstep(3, 32)) {
+    const observation = run(op);
+    const { result, error, worlds } = observation;
+    assert.equal(checkObservation(op, observation), undefined);
+    if (op.op === "addComponent" && op.component === "Packed" && op.data.x === undefined) {
+      assert.equal(error, "Invalid schema for component Packed on entity 1");
+      invalid++;
+    } else {
+      assert.equal(error, undefined, JSON.stringify(op));
+    }
+    if (op.world === "snapshotSource" && op.op !== "createWorld" && op.op !== "serializeWorld") {
+      assert.deepEqual(worlds.main, worlds.typed);
+      assert.deepEqual(worlds.main, worlds.snapshotSource);
+      if (op.op === "stepWorld" || op.op === "stepWorldTiming") ticks++;
+      actions++;
+    }
+    if (op.op === "serializeWorld") snapshots++;
+    if (op.op === "generateDelta") {
+      const mode = Buffer.from(result.data, "base64")[2];
+      if (mode === 2) patches++;
+      packets++;
+    }
+    if (op.sameAs) assert.deepEqual(result, saved.get(op.sameAs));
+    if (op.as) saved.set(op.as, result);
+  }
+  assert.equal(ticks, 32);
+  assert.equal(invalid, 3);
+  assert.equal(packets, (actions + 1) * 2);
+  assert.equal(snapshots, (actions + 1) * 3);
+  assert.ok(patches > 0, "snapshot checks must leave incremental patch mode reachable");
 });
 
 test("Yage drops lazy query bookkeeping but keeps explicit numeric query order", () => {

@@ -7,6 +7,7 @@ import { compare, minimize, traceText } from "./compare.mjs";
 import { compileReference } from "./reference.mjs";
 import { randomized, simulation } from "./generators/operations.mjs";
 import { multiWorld } from "./generators/multi-world.mjs";
+import { lockstep } from "./generators/lockstep.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const { values: flags } = parseArgs({
@@ -17,6 +18,7 @@ const { values: flags } = parseArgs({
     steps: { type: "string" },
     seed: { type: "string" },
     frames: { type: "string" },
+    lockstep: { type: "string" },
     extended: { type: "boolean" },
     record: { type: "boolean" },
   },
@@ -49,7 +51,9 @@ function* traces() {
     yield { label: basename(source), operations: JSON.parse(readFileSync(source)) };
     return;
   }
-  const suite = [flags.seed, flags.random, flags.frames, flags["multi-world"]].every((value) => value === undefined);
+  const suite = [flags.seed, flags.random, flags.frames, flags["multi-world"], flags.lockstep].every(
+    (value) => value === undefined,
+  );
   if (flags.record || suite) {
     for (const file of readdirSync(join(root, "fixtures")).sort()) {
       if (!file.endsWith(".json")) continue;
@@ -62,7 +66,8 @@ function* traces() {
   const steps = count("steps", flags.extended ? 500 : 100);
   let randomDefault = flags.extended ? 64 : 4;
   if (flags.seed !== undefined) randomDefault = 1;
-  if (flags.frames !== undefined || flags["multi-world"] !== undefined) randomDefault = 0;
+  if (flags.frames !== undefined || flags["multi-world"] !== undefined || flags.lockstep !== undefined)
+    randomDefault = 0;
   const seeds = count("random", randomDefault);
   for (let i = 0; i < seeds; i++) {
     const current = seed + i;
@@ -83,6 +88,15 @@ function* traces() {
       seed: current,
       command: `--multi-world 1 --seed ${current} --steps ${multiSteps}`,
       operations: multiWorld(current, multiSteps),
+    };
+  }
+  const ticks = count("lockstep", suite ? (flags.extended ? 256 : 4) : 0);
+  if (ticks) {
+    yield {
+      label: `lockstep-${seed}-${ticks}`,
+      seed,
+      command: `--seed ${seed} --lockstep ${ticks}`,
+      operations: lockstep(seed, ticks),
     };
   }
   const frames = count("frames", suite && flags.extended ? 25_000 : 0);
@@ -131,7 +145,7 @@ for (const { label, operations, seed, recording, command } of traces()) {
   countTraces++;
   total += operations.length;
   crossed += result.crossed;
-  if (seed === undefined || countTraces % 10 === 0 || label.startsWith("simulation")) {
+  if (seed === undefined || countTraces % 10 === 0 || label.startsWith("simulation") || label.startsWith("lockstep")) {
     console.log(`Passed ${label} (${operations.length} operations, ${result.crossed} cross-loads each way)`);
   }
 }

@@ -105,6 +105,20 @@ async function* execute(executable, operations) {
   }
 }
 
+// These explicit trace invariants catch errors that could agree across
+// languages, such as both streams failing to advance at a checkpoint.
+export function checkObservation(op, observation) {
+  if (Object.hasOwn(op, "expectError")) {
+    const diff = difference(op.expectError, observation.error ?? null, ".error");
+    if (diff) return { direction: "trace ↔ result", ...diff };
+  }
+  for (const name of op.matchWorlds ?? []) {
+    const source = op.world ?? "main";
+    const diff = difference(observation.worlds[source], observation.worlds[name], `.worlds.${name}`);
+    if (diff) return { direction: `${source} ↔ ${name}`, ...diff };
+  }
+}
+
 export async function compare(operations, executable, make, reference) {
   const run = make();
   const payloads = new Map();
@@ -120,6 +134,8 @@ export async function compare(operations, executable, make, reference) {
     }
     const diff = difference(expected, actual);
     if (diff) return { i, op, direction: "TypeScript ↔ Rust", ...diff };
+    const violation = checkObservation(op, expected);
+    if (violation) return { i, op, ...violation };
     if (op.op === "serializeWorld" || op.op === "generateDelta" || op.op === "hashWorldState") {
       if (op.sameAs) {
         const sync = difference(payloads.get(op.sameAs)?.ts, expected.result);
