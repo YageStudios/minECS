@@ -1,6 +1,6 @@
 import { SerialMode, serializeWorld, type World } from "../../src/index";
 
-// Match engine/game/StateHash.ts at YageStudios/yage e0be865. In particular,
+// Match engine/game/StateHash.ts at YageStudios/yage b932ce7. In particular,
 // queryOrder survives this projection if minECS emitted it for numeric names.
 export function hashWorldState(world: World) {
   const state = { ...serializeWorld(SerialMode.JSON, world), queryMap: {}, dirtyQueries: [] };

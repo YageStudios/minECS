@@ -1,4 +1,4 @@
-//! The downstream synchronization check in YageStudios/yage at e0be865.
+//! The downstream synchronization check in YageStudios/yage at b932ce7.
 use minecs::{Result, Value, World};
 
 pub fn hash_world_state(world: &mut World) -> Result<String> {
