@@ -192,6 +192,10 @@ impl World {
             }
             order.push(cid);
         }
+        self.bit_table.clear();
+        for &cid in &order {
+            self.index_component_bit(cid);
+        }
         self.order = order;
         if !delta {
             for c in self.components.iter_mut().flatten() {

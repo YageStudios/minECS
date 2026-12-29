@@ -106,6 +106,7 @@ impl World {
             queries,
         });
         self.order.push(cid);
+        self.index_component_bit(cid);
         self.bitflag *= 2;
         if self.bitflag >= 1 << 31 {
             self.bitflag = 1;

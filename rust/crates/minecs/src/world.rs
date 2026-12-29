@@ -23,12 +23,15 @@ pub struct World {
     pub(crate) removed: Vec<u32>,
     pub(crate) masks: Vec<Vec<u32>>,
     pub(crate) bitflag: u32,
+    pub(crate) bit_table: Vec<[Option<usize>; 31]>,
     pub(crate) schemas: Vec<Schema>,
     pub(crate) components: Vec<Option<WorldComponent>>,
     pub(crate) order: Vec<usize>,
     pub(crate) definitions: QueryDefinitions,
     pub(crate) queries: Vec<Query>,
     pub(crate) dirty: Vec<usize>,
+    pub(crate) membership_epoch: u64,
+    pub(crate) cleanup_queries: Vec<usize>,
     pub(crate) stale: Option<HashSet<u32>>,
     pub(crate) systems: Vec<Instance>,
     pub(crate) drawing: bool,
@@ -51,12 +54,15 @@ impl World {
             removed: Vec::new(),
             masks: vec![vec![0; size as usize]],
             bitflag: 1,
+            bit_table: Vec::new(),
             components: (0..schemas.len()).map(|_| None).collect(),
             schemas,
             order: Vec::new(),
             definitions,
             queries: Vec::new(),
             dirty: Vec::new(),
+            membership_epoch: 0,
+            cleanup_queries: Vec::new(),
             stale: Some(HashSet::new()),
             systems: Vec::new(),
             drawing: false,
@@ -139,26 +145,23 @@ impl World {
         Ok(())
     }
 
-    // After loading a packet, TypeScript discovers disabled membership at
-    // the first removal. The first pass has already detached queries reached
-    // through any active bit of this id, so those do not make it stale.
-    fn find_stale(&self, removing: u32) -> HashSet<u32> {
+    // A restored JSON layout with exactly 31 bits can assign an existing
+    // bit to a late registration. Entity removal uses its most recent owner.
+    pub(crate) fn index_component_bit(&mut self, cid: usize) {
+        let (generation, bit) = self.component_layout(cid);
+        if self.bit_table.len() <= generation {
+            self.bit_table.resize(generation + 1, [None; 31]);
+        }
+        self.bit_table[generation][bit.trailing_zeros() as usize] = Some(cid);
+    }
+
+    fn find_stale(&self) -> HashSet<u32> {
         let mut stale = HashSet::new();
         for q in &self.queries {
             for &eid in &q.members.dense {
-                if eid == u32::MAX || q.matches(&self.masks, eid) || q.to_remove.has(eid) {
-                    continue;
+                if eid != u32::MAX && !q.matches(&self.masks, eid) && !q.to_remove.has(eid) {
+                    stale.insert(eid);
                 }
-                if eid == removing
-                    && q.masks.iter().any(|(&generation, &bits)| {
-                        self.masks
-                            .get(generation)
-                            .is_some_and(|row| row[eid as usize] & bits != 0)
-                    })
-                {
-                    continue;
-                }
-                stale.insert(eid);
             }
         }
         stale
@@ -170,32 +173,57 @@ impl World {
         if !self.entity_exists(eid) {
             return Ok(());
         }
+        // A recursive hook gets its own empty buffer while this one is in use.
+        let mut cleanup = std::mem::take(&mut self.cleanup_queries);
         loop {
-            let mut cleanup = Vec::new();
-            if self.stale.is_none() {
-                self.stale = Some(self.find_stale(eid));
-            }
-            let stale = self.stale.as_ref().is_some_and(|ids| ids.contains(&eid));
-            for index in 0..self.queries.len() {
-                let q = &self.queries[index];
-                // Empty queries never receive component notifications.
-                if !stale && q.generations.is_empty() {
-                    continue;
+            for (masks, table) in self.masks.iter().zip(&self.bit_table) {
+                let mut active = masks[eid as usize];
+                while active != 0 {
+                    let bit = active.trailing_zeros() as usize;
+                    active &= active - 1;
+                    let Some(&Some(cid)) = table.get(bit) else {
+                        continue;
+                    };
+                    let c = self.components[cid].as_ref().unwrap();
+                    for &index in &c.queries {
+                        self.queries[index].defer_removal(
+                            index,
+                            eid,
+                            &mut self.dirty,
+                            &mut cleanup,
+                        );
+                    }
                 }
-                if self.defer_removal(index, eid) && !self.queries[index].systems.is_empty() {
-                    cleanup.push(index);
+            }
+            // On the first removal after a load, only membership still
+            // unresolved by active bits counts as disabled in TypeScript.
+            if self.stale.is_none() {
+                self.stale = Some(self.find_stale());
+            }
+            if self.stale.as_ref().is_some_and(|ids| ids.contains(&eid)) {
+                for (index, q) in self.queries.iter_mut().enumerate() {
+                    q.defer_removal(index, eid, &mut self.dirty, &mut cleanup);
                 }
             }
             if cleanup.is_empty() {
                 break;
             }
-            for index in cleanup.into_iter().rev() {
+            // Hooks run by reverse creation order, independent of bit order.
+            cleanup.sort_unstable();
+            let epoch = self.membership_epoch;
+            while let Some(index) = cleanup.pop() {
                 self.hooks(index, eid, false)?;
             }
             if !self.entity_exists(eid) {
+                self.cleanup_queries = cleanup;
                 return Ok(());
             }
+            // Materializing a lazy query alone does not trigger another pass.
+            if epoch == self.membership_epoch {
+                break;
+            }
         }
+        self.cleanup_queries = cleanup;
         self.entities.remove(eid);
         self.removed.push(eid);
         for masks in &mut self.masks {

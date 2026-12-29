@@ -1,0 +1,14 @@
+[
+  {"op":"registerComponent","name":"A"},
+  {"op":"registerComponent","name":"B"},
+  {"op":"registerSystem","name":"Watch","components":["A"],"onCleanup":[{"op":"query","components":["B"]}]},
+  {"op":"createWorld","size":4},
+  {"op":"addEntity"},
+  {"op":"addComponent","component":"A","entity":0},
+  {"op":"addComponent","component":"B","entity":0},
+  {"op":"removeEntity","entity":0},
+  {"op":"query","components":["B"]},
+  {"op":"serializeWorld","as":"post"},
+  {"op":"deserializeWorld","world":"copy","from":"post"},
+  {"op":"query","components":["B"],"world":"copy"}
+]

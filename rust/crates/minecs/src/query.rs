@@ -54,6 +54,25 @@ impl Query {
         self.members.has(eid) && !(self.dirty && self.to_remove.has(eid))
     }
 
+    pub(crate) fn defer_removal(
+        &mut self,
+        index: usize,
+        eid: u32,
+        dirty: &mut Vec<usize>,
+        cleanup: &mut Vec<usize>,
+    ) {
+        if !self.members.has(eid) || !self.to_remove.add(eid) {
+            return;
+        }
+        if !self.dirty {
+            dirty.push(index);
+            self.dirty = true;
+        }
+        if !self.systems.is_empty() {
+            cleanup.push(index);
+        }
+    }
+
     pub(crate) fn commit(&mut self) {
         while let Some(&eid) = self.to_remove.dense.last() {
             if !self.to_remove.remove(eid) {
@@ -283,20 +302,8 @@ impl World {
         }
     }
 
-    pub(crate) fn defer_removal(&mut self, index: usize, eid: u32) -> bool {
-        let q = &mut self.queries[index];
-        if !q.members.has(eid) || !q.to_remove.add(eid) {
-            return false;
-        }
-        if !q.dirty {
-            self.dirty.push(index);
-            q.dirty = true;
-        }
-        true
-    }
-
     pub(crate) fn update_queries(&mut self, cid: usize, eid: u32) -> Result<()> {
-        let mut cleanup = Vec::new();
+        let mut cleanup = std::mem::take(&mut self.cleanup_queries);
         let mut at = 0;
         while let Some(&index) = self.components[cid].as_ref().unwrap().queries.get(at) {
             at += 1;
@@ -304,16 +311,19 @@ impl World {
             let q = &mut self.queries[index];
             q.to_remove.remove(eid);
             if q.matches(&self.masks, eid) {
+                // Rejoining can cancel an exit without appending a new member.
+                self.membership_epoch = self.membership_epoch.wrapping_add(1);
                 if q.members.add(eid) {
                     self.hooks(index, eid, true)?;
                 }
-            } else if self.defer_removal(index, eid) && !self.queries[index].systems.is_empty() {
-                cleanup.push(index);
+            } else {
+                q.defer_removal(index, eid, &mut self.dirty, &mut cleanup);
             }
         }
-        for index in cleanup.into_iter().rev() {
+        while let Some(index) = cleanup.pop() {
             self.hooks(index, eid, false)?;
         }
+        self.cleanup_queries = cleanup;
         Ok(())
     }
 
