@@ -4,6 +4,7 @@ import { checkedTrace, random } from "./operations.mjs";
 // so the other two streams can produce ordinary incremental list patches.
 export function lockstep(seed, frames) {
   const rand = random(seed);
+  const shuffle = random(seed ^ 0x82a48cd1);
   const ops = [
     { op: "registerComponent", name: "Position", generated: true },
     { op: "registerComponent", name: "Velocity", generated: true },
@@ -14,6 +15,20 @@ export function lockstep(seed, frames) {
     },
     { op: "registerComponent", name: "Precise", fields: { x: "number", y: "uint32" } },
     { op: "registerComponent", name: "Name", fields: { label: "string", state: "object" } },
+    {
+      op: "registerComponent",
+      name: "Stats",
+      fields: {
+        2: "string",
+        x: { type: "float32", required: true },
+        owner: "Entity",
+        flags: "uint8",
+        title: { type: "string", default: "初期" },
+        score: "number",
+        active: { type: "boolean", default: true },
+        hp: "int16",
+      },
+    },
     { op: "registerSystem", name: "Movement", components: ["Position", "Velocity"], implementation: "movement" },
     {
       op: "registerSystem",
@@ -49,11 +64,48 @@ export function lockstep(seed, frames) {
     const typed = { ...action, world: "typed" };
     if (action.op === "addComponent") {
       typed.generated = true;
-      if (action.component !== "Name") typed.requireBinding = true;
+      if (["Position", "Velocity", "Packed", "Precise"].includes(action.component)) typed.requireBinding = true;
     }
     if (action.op === "sum") typed.generated = true;
     ops.push(action, typed, { ...action, world: "snapshotSource", matchWorlds: ["main", "typed"] });
     verify();
+  }
+
+  // Exercise the limit of the small reordered-row path. Use a separate
+  // random sequence so adding coverage here keeps movement seeds stable.
+  function replaceStats(turn) {
+    const entity = 2 + shuffle(14);
+    const row = {
+      2: "index",
+      x: shuffle(65536) / 13,
+      flags: shuffle(4096) - 2048,
+      title: "Δ" + turn,
+      active: shuffle(2) === 1,
+      score: turn % 3 === 0 ? -0 : shuffle(500) / 21,
+      owner: shuffle(17),
+      hp: shuffle(131072) - 65536,
+    };
+    if (turn % 3 === 1) row.active = { $: "undefined" };
+    if (turn % 3 === 2) delete row.title;
+    const invalid = turn % 5 === 4;
+    if (invalid) {
+      delete row.title;
+      row.extra = "unknown";
+    }
+    const entries = Object.entries(row);
+    for (let i = entries.length - 1; i > 0; i--) {
+      const j = shuffle(i + 1);
+      [entries[i], entries[j]] = [entries[j], entries[i]];
+    }
+    play({ op: "removeComponent", entity, component: "Stats" });
+    play({
+      op: "addComponent",
+      entity,
+      component: "Stats",
+      data: Object.fromEntries(entries),
+      reset: !!shuffle(2),
+      expectError: invalid ? `Invalid schema for component Stats on entity ${entity}` : null,
+    });
   }
 
   verify();
@@ -84,6 +136,7 @@ export function lockstep(seed, frames) {
   play({ op: "sum", component: "Precise", entity: 0, other: 16, field: "y" });
 
   for (let tick = 0; tick < frames; tick++) {
+    if (tick % 7 === 0) replaceStats(tick / 7);
     if (tick % 11 === 0) {
       play({ op: "set", component: "Velocity", entity: 16, field: "x", value: (rand(500) - 250) / 29 });
       play({ op: "sum", component: "Packed", entity: 0, other: rand(2), field: "y" });
