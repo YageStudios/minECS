@@ -4,21 +4,52 @@ import { $fauxStore, $parentArray, $storeFlattened, free } from "./Storage";
 import type { Constructor, Query, ReadOnlyWorld, World, WorldComponent } from "./Types";
 import { SparseSet } from "./SparseSet";
 import type { Schema } from "./Schema";
-import { componentList, freezeComponentOrder } from "./Component";
-import { $queryOrder, queryRemoveEntity, queryCheckEntity, queryAddEntity, defineQuery } from "./Query";
-import type { DrawSystemImpl, SystemImpl } from "./System";
+import { componentKeyMap, componentList, freezeComponentOrder } from "./Component";
+import { $queryOrder, queryRemoveEntity, queryCheckEntity, queryAddEntity, defineQuery, drawQueryOf } from "./Query";
+import type { SystemImpl } from "./System";
 import {
+  DrawSystemImpl,
   $boundQuery,
   $boundWorld,
   $originalRunAll,
   drawSystemRunList,
+  peekSystemEntities,
   systemEntities,
   systemManualList,
   systemRunList,
+  withDrawing,
 } from "./System";
 import type { DeltaDirtyState, DeltaHolder, DirtyBucket } from "./DeltaTracking";
-import { getDeltaHolder, getDirtyBucket, markBucket } from "./DeltaTracking";
-import { $bitTable, $capacity, $drawSystems, $reuseThreshold, $stepSystems, WORLD_INTERNAL_SLOTS } from "./Internal";
+import { getDeltaHolder, getDirtyBucket, markBucket, markMaskDirty } from "./DeltaTracking";
+import {
+  $bitTable,
+  $capacity,
+  $deltaHolder,
+  $drawing,
+  $drawSystems,
+  $reuseThreshold,
+  $staleEntities,
+  $stepSystems,
+  $worker,
+  WORLD_INTERNAL_SLOTS,
+  compareNames,
+} from "./Internal";
+import type { DrawQuery, WorldLink, WorldMemory, WorldPort, WorldWorker } from "./WorldWorker";
+import {
+  PageDirtyQueries,
+  assertNotPage,
+  createLink,
+  createMemory,
+  headDescriptors,
+  queryKeyOf,
+  readOnly,
+  readOnlyHolder,
+  receiveMemory,
+  runPageHooks,
+  workerLink,
+} from "./WorldWorker";
+import type { ComponentValues } from "./SharedValues";
+import { $markShared, $read, createValueReader, createValueWriter } from "./SharedValues";
 
 const removedReuseThreshold = 0.01;
 
@@ -36,6 +67,9 @@ const $accessorCtor = Symbol("accessorCtor");
 const $defaults = Symbol("defaults");
 const $resetColumns = Symbol("resetColumns");
 const $writeTargets = Symbol("writeTargets");
+const $dirtyBuckets = Symbol("dirtyBuckets");
+/** Set in a worker for components with columns that cannot be shared. */
+const $sharedValues = Symbol("sharedValues");
 
 /**
  * Pre-seeds the lazily-populated per-component caches so every WorldComponent shares one
@@ -48,6 +82,8 @@ export const prepareWorldComponent = (worldComponent: WorldComponent): WorldComp
   wc[$defaults] = undefined;
   wc[$resetColumns] = null;
   wc[$writeTargets] = null;
+  wc[$dirtyBuckets] = null;
+  wc[$sharedValues] = null;
   return worldComponent;
 };
 
@@ -120,6 +156,19 @@ let removeDepth = 0;
 // tell whether its cleanup hooks put this entity back into any query.
 let membershipEpoch = 0;
 
+/** Entities still in a query they no longer match. */
+const findStaleEntities = (world: World) => {
+  const stale = new Set<number>();
+  world.queries.forEach((q: Query) => {
+    const { dense, toRemove } = q;
+    for (let i = 0; i < dense.length; i++) {
+      const eid = dense[i];
+      if (eid != null && !queryCheckEntity(world, q, eid) && !toRemove.has(eid)) stale.add(eid);
+    }
+  });
+  return stale;
+};
+
 export const removeEntity = (world: World, eid: number) => {
   // Check if entity is already removed
   if (!world.entitySparseSet.has(eid)) return;
@@ -154,6 +203,17 @@ export const removeEntity = (world: World, eid: number) => {
         }
       }
 
+      // Queries of disabled components were not visited above.
+      const stale: Set<number> = ((world as any)[$staleEntities] ??= findStaleEntities(world));
+      if (stale.has(eid)) {
+        world.queries.forEach((q: Query) => {
+          if (queryRemoveEntity(world, q, eid)) {
+            const systems = systemQueryMap.get(q.queryKey);
+            if (systems !== undefined && hasCleanupSystem(systems)) cleanupQueries.push(q);
+          }
+        });
+      }
+
       const count = cleanupQueries.length;
       if (!count) break;
       const epoch = membershipEpoch;
@@ -176,14 +236,16 @@ export const removeEntity = (world: World, eid: number) => {
     removeDepth--;
   }
 
-  // Free the entity
-  world.removed.push(eid);
-
   // remove all eid state from world
   world.entitySparseSet.remove(eid);
 
+  // Free the entity
+  world.removed.push(eid);
+
   // Clear entity bitmasks
   for (let i = 0; i < masks.length; i++) masks[i][eid] = 0;
+  markMaskDirty(world, eid);
+  (world as any)[$staleEntities]?.delete(eid);
 };
 
 export const entityExists = (world: World, eid: number) => world["entitySparseSet"].has(eid);
@@ -194,7 +256,7 @@ type ComponentInput<T> = {
 
 type DefaultEntry = [key: string, value: any, needsClone: boolean, column: any, isSubarray: boolean];
 
-const cloneDefault = (value: any): any => {
+export const cloneDefault = (value: any): any => {
   if (Array.isArray(value)) {
     const out = new Array(value.length);
     for (let i = 0; i < value.length; i++) out[i] = cloneDefault(value[i]);
@@ -213,7 +275,7 @@ const cloneDefault = (value: any): any => {
  * Precomputes the defaults Ajv would apply to an empty override object. Returns null when the
  * schema cannot accept `{}` (required keys without defaults), in which case Ajv must run.
  */
-const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
+export const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
   const cached = (c as any)[$defaults];
   if (cached !== undefined) return cached;
 
@@ -228,18 +290,24 @@ const getComponentDefaults = (c: WorldComponent): DefaultEntry[] | null => {
       if (key === "type") continue;
       const value = probe[key];
       const column = (c.store as any)[key];
-      entries.push([key, value, value !== null && typeof value === "object", column, !!column[$parentArray]]);
+      const isSubarray = !!column[$parentArray];
+      // set() copies the values of a fixed array.
+      const needsClone = !isSubarray && value !== null && typeof value === "object";
+      entries.push([key, value, needsClone, column, isSubarray]);
     }
   }
   (c as any)[$defaults] = entries;
   return entries;
 };
 
+/** `lengths` has the values per entity of each column, 0 for object columns. */
+type ResetPlan = { columns: any[]; lengths: number[] };
+
 /**
  * Columns addComponent must zero before writing. Scalar typed columns whose schema property has a
  * default are skipped: both the precomputed-defaults path and Ajv (useDefaults) always write them.
  */
-const getResetColumns = (c: WorldComponent): any[] => {
+const getResetColumns = (c: WorldComponent): ResetPlan => {
   const cached = (c as any)[$resetColumns];
   if (cached) return cached;
   const store = c.store as Store;
@@ -253,18 +321,42 @@ const getResetColumns = (c: WorldComponent): any[] => {
     const prop = properties[key];
     if (ArrayBuffer.isView(column) && prop && prop.default !== undefined) covered.add(column);
   }
-  const columns = flattened.filter((column) => !covered.has(column));
-  (c as any)[$resetColumns] = columns;
-  return columns;
+  const plan: ResetPlan = { columns: [], lengths: [] };
+  for (const column of flattened) {
+    if (covered.has(column)) continue;
+    plan.columns.push(column[$parentArray] ?? column);
+    plan.lengths.push(column[$fauxStore] ? 0 : ArrayBuffer.isView(column) ? 1 : column[0].length);
+  }
+  (c as any)[$resetColumns] = plan;
+  return plan;
 };
 
-const resetColumnsFor = (columns: any[], eid: number) => {
+const resetColumnsFor = ({ columns, lengths }: ResetPlan, eid: number) => {
   for (let i = 0; i < columns.length; i++) {
-    const ta = columns[i];
-    if (ta[$fauxStore]) ta[eid] = undefined;
-    else if (ArrayBuffer.isView(ta)) (ta as any)[eid] = 0;
-    else ta[eid].fill(0);
+    const values = columns[i];
+    const length = lengths[i];
+    if (length === 1) values[eid] = 0;
+    else if (length === 0) values[eid] = undefined;
+    else {
+      const start = eid * length;
+      // Faster than fill() for the short arrays components hold.
+      if (length > 32) values.fill(0, start, start + length);
+      else for (let j = start; j < start + length; j++) values[j] = 0;
+    }
   }
+};
+
+/** Same as `column[eid].set(value)`, which is slow for the short arrays components hold. */
+export const setValues = (column: any, eid: number, value: any) => {
+  const { length } = value;
+  const size = column[0].length;
+  if (!Array.isArray(value) || length > size || length > 32) {
+    column[eid].set(value);
+    return;
+  }
+  const flat = column[$parentArray];
+  const start = eid * size;
+  for (let i = 0; i < length; i++) flat[start + i] = value[i];
 };
 
 const hasOwnKeys = (obj: object) => {
@@ -274,15 +366,14 @@ const hasOwnKeys = (obj: object) => {
   return false;
 };
 
-const markComponentDirty = (state: DeltaDirtyState, world: World, store: Store, eid: number) => {
-  const flattened = store[$storeFlattened];
-  if (flattened.length) {
-    for (let i = 0; i < flattened.length; i++) {
-      markBucket(getDirtyBucket(state, world, flattened[i]), eid);
-    }
-  } else {
-    markBucket(getDirtyBucket(state, world, store), eid);
+export const markComponentDirty = (state: DeltaDirtyState, world: World, c: WorldComponent, eid: number) => {
+  let buckets: DirtyBucket[] | null = (c as any)[$dirtyBuckets];
+  if (buckets === null) {
+    const flattened = c.store[$storeFlattened];
+    const columns: Store[] = flattened.length ? flattened : [c.store];
+    buckets = (c as any)[$dirtyBuckets] = columns.map((column) => getDirtyBucket(state, world, column));
   }
+  for (let i = 0; i < buckets.length; i++) markBucket(buckets[i], eid);
 };
 
 /** `toArray`: the field's schema is an array, so a typed-array override is passed to Ajv as a plain array. */
@@ -374,6 +465,48 @@ const copyOverrides = (overrides: any, { keys, toArray }: WritePlan) => {
   return input;
 };
 
+/** Moves an entity in or out of the queries of a component that was just added or removed, and runs their hooks. */
+const updateQueries = (world: World, c: WorldComponent, eid: number) => {
+  const { generationId, queries } = c;
+  const systemQueryMap = world.systemQueryMap;
+  const mask = world.entityMasks[generationId][eid];
+  // Hooks can change masks, so `mask` is only used until one has run.
+  let hooked = false;
+  let cleanupGroups: SystemImpl[][] | null = null;
+
+  // todo: archetype graph
+  for (let qi = 0; qi < queries.length; qi++) {
+    const q = queries[qi];
+    const generations = q.generations;
+    let match: boolean;
+    if (!hooked && generations.length === 1 && generations[0] === generationId) {
+      const needed = q.masks[generationId];
+      match = (mask & needed) === needed;
+    } else match = queryCheckEntity(world, q, eid);
+    if (!match && !q.has(eid) && !(q.toRemove.dense.length && q.toRemove.has(eid))) continue;
+    // remove this entity from toRemove if it exists in this query
+    q.toRemove.remove(eid);
+    if (match) {
+      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
+      membershipEpoch++;
+      if (queryAddEntity(q, eid)) {
+        const systems = systemQueryMap.get(q.queryKey);
+        if (systems) {
+          hooked = true;
+          for (let si = 0; si < systems.length; si++) {
+            systems[si].init?.(world, eid);
+          }
+        }
+      }
+    } else if (queryRemoveEntity(world, q, eid)) {
+      const systems = systemQueryMap.get(q.queryKey);
+      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
+    }
+  }
+
+  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+};
+
 export function addComponent<T>(
   world: World,
   component: Constructor<T>,
@@ -390,7 +523,7 @@ export function addComponent<T>(
     registerComponent(world, schema);
     c = world.componentMap.get(schema)!;
   }
-  const { generationId, bitflag, queries, store } = c;
+  const { generationId, bitflag } = c;
   const entityMasks = world.entityMasks[generationId];
   if ((entityMasks[eid] & bitflag) === bitflag) return;
 
@@ -408,6 +541,12 @@ export function addComponent<T>(
     validateComponent(schema, eid, input);
   }
 
+  // Marked before writing, since a write that throws may already have changed values.
+  const deltaState = getDeltaHolder(world).state;
+  if (deltaState) markComponentDirty(deltaState, world, c, eid);
+  const sharedValues: ComponentValues | null = (c as any)[$sharedValues];
+  if (sharedValues !== null) sharedValues.mark(eid);
+
   // Zero out each property value
   if (reset !== false) {
     resetColumnsFor(getResetColumns(c), eid);
@@ -418,7 +557,7 @@ export function addComponent<T>(
     for (let i = 0; i < defaults.length; i++) {
       const entry = defaults[i];
       const value = entry[2] ? cloneDefault(entry[1]) : entry[1];
-      if (entry[4]) (entry[3][eid] as Float32Array).set(value);
+      if (entry[4]) setValues(entry[3], eid, value);
       else entry[3][eid] = value;
     }
   } else if (input !== null) {
@@ -428,45 +567,18 @@ export function addComponent<T>(
     for (let i = 0; i < keys.length; i++) {
       const value = input[keys[i]];
       if (value === undefined && (sub[i] || !hasOwn.call(input, keys[i]))) continue;
-      if (sub[i]) (cols[i][eid] as Float32Array).set(value);
+      if (sub[i]) setValues(cols[i], eid, value);
       else cols[i][eid] = value;
     }
   }
 
+  if (sharedValues !== null) sharedValues.publish(eid);
+
   // Add bitflag to entity bitmask (after the writes: a write that throws leaves no half-added component)
   entityMasks[eid] |= bitflag;
+  if (deltaState) markBucket(deltaState.entities, eid);
 
-  const deltaState = getDeltaHolder(world).state;
-
-  // Mark all component properties dirty so delta serializers include newly added components.
-  if (deltaState) markComponentDirty(deltaState, world, store, eid);
-
-  const systemQueryMap = world.systemQueryMap;
-  let cleanupGroups: SystemImpl[][] | null = null;
-
-  for (let qi = 0; qi < queries.length; qi++) {
-    const q = queries[qi];
-    // remove this entity from toRemove if it exists in this query
-    q.toRemove.remove(eid);
-    const match = queryCheckEntity(world, q, eid);
-    if (match) {
-      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
-      membershipEpoch++;
-      if (queryAddEntity(q, eid)) {
-        const systems = systemQueryMap.get(q.queryKey);
-        if (systems) {
-          for (let si = 0; si < systems.length; si++) {
-            systems[si].init?.(world, eid);
-          }
-        }
-      }
-    } else if (queryRemoveEntity(world, q, eid)) {
-      const systems = systemQueryMap.get(q.queryKey);
-      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
-    }
-  }
-
-  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+  updateQueries(world, c, eid);
 }
 
 const tryValidate = (schema: typeof Schema, overrides: { [key: string]: any }) => {
@@ -490,6 +602,7 @@ const validateComponent = (schema: typeof Schema, entity: number, overrides: { [
 };
 
 export const disableComponent = (world: World, component: typeof Schema, eid: number) => {
+  assertNotPage(world);
   if (eid === undefined) throw new Error("minECS - entity is undefined.");
   if (!world.entitySparseSet.has(eid)) throw new Error("minECS - entity does not exist in the world.");
   const c = lookupComponent(world, component);
@@ -500,6 +613,9 @@ export const disableComponent = (world: World, component: typeof Schema, eid: nu
 
   // Remove flag from entity bitmask
   masks[eid] &= ~bitflag;
+  markMaskDirty(world, eid);
+  // It stays in the component's queries until it is removed.
+  (world as any)[$staleEntities]?.add(eid);
 };
 
 export const removeComponent = (world: World, component: typeof Schema, eid: number) => {
@@ -507,7 +623,7 @@ export const removeComponent = (world: World, component: typeof Schema, eid: num
   if (!world.entitySparseSet.has(eid)) throw new Error("minECS - entity does not exist in the world.");
   const c = lookupComponent(world, component);
   if (c === undefined) return;
-  const { generationId, bitflag, queries, store } = c;
+  const { generationId, bitflag } = c;
   const entityMasks = world.entityMasks[generationId];
   if ((entityMasks[eid] & bitflag) !== bitflag) return;
 
@@ -516,38 +632,15 @@ export const removeComponent = (world: World, component: typeof Schema, eid: num
   const deltaState = getDeltaHolder(world).state;
 
   // Track membership removals for delta serializers.
-  if (deltaState) markComponentDirty(deltaState, world, store, eid);
+  if (deltaState) {
+    markComponentDirty(deltaState, world, c, eid);
+    markBucket(deltaState.entities, eid);
+  }
 
   // Remove flag from entity bitmask
   entityMasks[eid] &= ~bitflag;
 
-  const systemQueryMap = world.systemQueryMap;
-  let cleanupGroups: SystemImpl[][] | null = null;
-
-  // todo: archetype graph
-  for (let qi = 0; qi < queries.length; qi++) {
-    const q = queries[qi];
-    // remove this entity from toRemove if it exists in this query
-    q.toRemove.remove(eid);
-    const match = queryCheckEntity(world, q, eid);
-    if (match) {
-      // Counts re-joins too: re-adding cancels a pending (deferred) removal without a fresh insert.
-      membershipEpoch++;
-      if (queryAddEntity(q, eid)) {
-        const systems = systemQueryMap.get(q.queryKey);
-        if (systems) {
-          for (let si = 0; si < systems.length; si++) {
-            systems[si].init?.(world, eid);
-          }
-        }
-      }
-    } else if (queryRemoveEntity(world, q, eid)) {
-      const systems = systemQueryMap.get(q.queryKey);
-      if (systems !== undefined && hasCleanupSystem(systems)) (cleanupGroups ||= []).push(systems);
-    }
-  }
-
-  if (cleanupGroups) runCleanupGroups(world, cleanupGroups, eid);
+  updateQueries(world, c, eid);
 };
 
 /****************************************************
@@ -819,6 +912,43 @@ const buildBoundDescriptor = (world: World, column: any, isBoolean: boolean): Pr
   };
 };
 
+/** A page reads the columns its worker writes. */
+const buildPageDescriptor = (column: any, isBoolean: boolean): PropertyDescriptor => {
+  const read: ((eid: number) => any) | undefined = column[$read];
+  let get = function (this: AccessorObject) {
+    return column[this[$eid]];
+  };
+  if (read) {
+    get = function (this: AccessorObject) {
+      return isBoolean ? !!read(this[$eid]) : read(this[$eid]);
+    };
+  } else if (isBoolean) {
+    get = function (this: AccessorObject) {
+      return !!column[this[$eid]];
+    };
+  }
+  return { enumerable: true, configurable: false, get, set: readOnly };
+};
+
+/** `descriptor` for a world in a worker. */
+const withSharedMark = (descriptor: PropertyDescriptor, mark: (eid: number) => void): PropertyDescriptor => {
+  const get = descriptor.get!;
+  const set = descriptor.set!;
+  return {
+    ...descriptor,
+    get: function (this: AccessorObject) {
+      const value = get.call(this);
+      // It can be changed without the setter.
+      if (value !== null && typeof value === "object") mark(this[$eid]);
+      return value;
+    },
+    set: function (this: AccessorObject, value: any) {
+      set.call(this, value);
+      mark(this[$eid]);
+    },
+  };
+};
+
 /**
  * Number of live worlds per schema that get a dedicated, column-bound accessor class. Other worlds
  * share one slot-reading class, so a `world(C, eid).x` site sees at most DEDICATED_ACCESSOR_WORLDS + 1
@@ -900,6 +1030,19 @@ const getAccessorCtor = (world: World, component: WorldComponent): AccessorCtor 
     cols.push(column);
     kinds.push(columnKind(column));
     booleans.push(!!component.booleanKeys?.has(key));
+  }
+
+  if (workerLink(world)?.page) {
+    const descriptors = cols.map((col, i) => buildPageDescriptor(col, booleans[i]));
+    return ((component as any)[$accessors] = createAccessorCtor(component.type, keys, descriptors, false));
+  }
+
+  if (cols.some((col) => col[$markShared])) {
+    const descriptors = cols.map((col, i) => {
+      const descriptor = buildBoundDescriptor(world, col, booleans[i]);
+      return col[$markShared] ? withSharedMark(descriptor, col[$markShared]) : descriptor;
+    });
+    return ((component as any)[$accessors] = createAccessorCtor(component.type, keys, descriptors, false));
   }
 
   let classes = accessorClasses.get(component.schema);
@@ -1059,7 +1202,7 @@ export const sortComponentQueries = (world: World, component: typeof Schema) => 
   const sortedQueries = queries.sort((a, b) => {
     const aCount = counts.get(a)!;
     const bCount = counts.get(b)!;
-    return aCount - bCount ? aCount - bCount : a.queryKey.localeCompare(b.queryKey);
+    return aCount - bCount ? aCount - bCount : compareNames(a.queryKey, b.queryKey);
   });
   worldComponent.queries = sortedQueries;
 };
@@ -1072,7 +1215,8 @@ const registerSystem = (world: World, SystemConstructor: typeof SystemImpl, comp
   const query = defineQuery(components);
   query(world);
 
-  const system = new SystemConstructor(query);
+  const isDraw = SystemConstructor.prototype instanceof DrawSystemImpl;
+  const system = new SystemConstructor(isDraw ? drawQueryOf(query) : query);
   system[$boundWorld] = world;
   system[$boundQuery] = world.queryMap.get($query) ?? null;
 
@@ -1105,6 +1249,16 @@ export type CreateWorldOptions = {
   components?: readonly (typeof Schema)[];
   /** Only these systems are created (in the usual depth / query order, whatever order they are listed in). */
   systems?: readonly (typeof SystemImpl<any> | typeof DrawSystemImpl<any>)[];
+  /**
+   * Runs the world in this Worker, which has to call `workerWorld`. Both sides share the same memory: this side
+   * draws and reads it, `stepWorld` runs a step over there.
+   */
+  worker?: WorldWorker;
+};
+
+export type WorkerWorldOptions = Pick<CreateWorldOptions, "systems"> & {
+  /** Where the page's messages arrive, this worker's global scope by default. */
+  port?: WorldPort;
 };
 
 const describeType = (schema: typeof Schema | undefined) => (schema && schema.type) || String(schema);
@@ -1122,12 +1276,53 @@ const unregistered = (world: World, schema: typeof Schema): never => {
 export const isComponentRegistered = (world: World, schema: typeof Schema): boolean =>
   lookupComponent(world, schema) !== undefined;
 
-export const createWorld = (size?: number, options?: CreateWorldOptions): World => {
+export const createWorld = (size?: number, options?: CreateWorldOptions): World => buildWorld(size, options, null);
+
+/** In a worker: the world of the page that created this worker, as soon as the page has created it. */
+export const workerWorld = async (options: WorkerWorldOptions = {}): Promise<World> => {
+  const port = options.port ?? (globalThis as unknown as WorldPort);
+  const memory = await receiveMemory(port);
+  const components = memory.components.map(({ type, fields }) => {
+    const schema = componentKeyMap.get(type);
+    if (!schema) throw new Error(`minECS - the page has component ${type}, which is not defined in the worker`);
+    if (describeFields(schema) !== fields) {
+      throw new Error(`minECS - component ${type} has other fields in the worker than on the page`);
+    }
+    return schema;
+  });
+  freezeComponentOrder();
+  const world = buildWorld(memory.size, { components, systems: options.systems }, memory);
+  const listener = ({ data }: { data: any }) => {
+    if (data?.id !== memory.id) return;
+    if (data.minecs === "step") stepWorld(world);
+    else if (data.minecs === "delete") deleteWorld(world);
+  };
+  workerLink(world)!.close = () => port.removeEventListener("message", listener);
+  port.addEventListener("message", listener);
+  return world;
+};
+
+const describeFields = (schema: typeof Schema) =>
+  JSON.stringify([schema.primativesSchema, Object.keys(schema.schema?.properties ?? {})]);
+
+type SystemEntry = [typeof SystemImpl, (typeof Schema)[]];
+
+const isDrawEntry = ([SystemConstructor]: SystemEntry) => SystemConstructor.prototype instanceof DrawSystemImpl;
+
+const describeQuery = ([SystemConstructor, schemas]: SystemEntry): DrawQuery => ({
+  types: schemas.map(({ type }) => type),
+  depth: SystemConstructor.depth ?? 0,
+  hooks: false,
+});
+
+const buildWorld = (size: number | undefined, options: CreateWorldOptions | undefined, memory: WorldMemory | null) => {
   freezeComponentOrder();
   const worldFn = <T extends Schema>(schema: Constructor<T>, eid?: number): T | WorldComponent => {
     let component = world.componentList[(schema as unknown as typeof Schema).index];
     if (component === undefined || component.schema !== (schema as unknown as typeof Schema)) {
-      component = world.componentMap.get(schema as unknown as typeof Schema) ?? unregistered(world, schema as unknown as typeof Schema);
+      component =
+        world.componentMap.get(schema as unknown as typeof Schema) ??
+        unregistered(world, schema as unknown as typeof Schema);
     }
 
     if (eid === undefined) {
@@ -1137,34 +1332,6 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
   };
 
   const worldSize = size ?? 1000;
-
-  // All properties, including the internal symbol slots, are declared in one defineProperties call so
-  // the function object keeps fast (non-dictionary) properties; see Internal.ts.
-  const descriptors: PropertyDescriptorMap = {
-    entityCursor: dataSlot(0),
-    frame: dataSlot(0),
-    componentMap: dataSlot(new Map<typeof Schema, WorldComponent>()),
-    componentList: dataSlot([]),
-    componentSchemaStore: dataSlot(new Map<Store, WorldComponent>()),
-    entityMasks: dataSlot([new Uint32Array(worldSize)]),
-    size: dataSlot(worldSize),
-    bitflag: dataSlot(1),
-    entitySparseSet: dataSlot(SparseSet(worldSize + 1)),
-    removed: dataSlot([]),
-    queryMap: dataSlot(new Map<string, Query>()),
-    dirtyQueries: dataSlot(new Set<Query>()),
-    queries: dataSlot(new Set<any>()),
-    systemQueryMap: dataSlot(new Map<string, SystemImpl[]>()),
-    systems: dataSlot([]),
-    drawSystems: dataSlot([]),
-    timing: dataSlot(null),
-  };
-  for (let i = 0; i < WORLD_INTERNAL_SLOTS.length; i++) {
-    (descriptors as any)[WORLD_INTERNAL_SLOTS[i]] = dataSlot(undefined, false);
-  }
-  const world = Object.defineProperties(worldFn, descriptors) as unknown as World;
-  updateReuseThreshold(world);
-  (world as any)[$capacity] = worldSize;
 
   let components: readonly (typeof Schema)[] = componentList;
   if (options?.components) {
@@ -1180,11 +1347,8 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
     // Global index order keeps column order, bits and wire layout independent of the listed order.
     components = componentList.filter((schema) => wanted.has(schema));
   }
-  components.forEach((component) => {
-    registerComponent(world, component);
-  });
 
-  let selected: ((entry: [typeof SystemImpl, (typeof Schema)[]]) => boolean) | null = null;
+  let selected: ((entry: SystemEntry) => boolean) | null = null;
   if (options?.systems) {
     const wanted = new Set<unknown>(options.systems);
     const defined = new Set<unknown>();
@@ -1199,7 +1363,7 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
     selected = ([S, schemas]) => {
       if (!wanted.has(S)) return false;
       for (const schema of schemas) {
-        if (!world.componentMap.has(schema)) {
+        if (!components.includes(schema)) {
           throw new Error(
             `minECS - createWorld: system ${S.name} queries ${describeType(schema)}, which is not in this world's components`,
           );
@@ -1209,35 +1373,106 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
     };
   } else if (options?.components) {
     // A component subset without a system list keeps the systems whose components are all present.
-    selected = ([, schemas]) => schemas.every((schema) => world.componentMap.has(schema));
+    selected = ([, schemas]) => schemas.every((schema) => components.includes(schema));
   }
-  const include = (entry: [typeof SystemImpl, (typeof Schema)[]]) => selected === null || selected(entry);
 
-  systemManualList.forEach((entry) => {
-    if (!include(entry)) return;
-    const [SystemConstructor, components] = entry;
-    world.systems.push(registerSystem(world, SystemConstructor, components));
+  // With a worker the page has the draw systems and the worker has all others.
+  const page = !!options?.worker;
+  const include = (entry: SystemEntry) =>
+    (page || memory ? isDrawEntry(entry) === page : true) && (selected === null || selected(entry));
+  const manualSystems = systemManualList.filter(include);
+  const runSystems = systemRunList.filter(include);
+  const drawSystems = (drawSystemRunList as SystemEntry[]).filter(include);
+
+  if (page) {
+    const fields = components.map((schema) => ({ type: schema.type, fields: describeFields(schema) }));
+    memory = createMemory(worldSize, fields, [...manualSystems, ...drawSystems].map(describeQuery));
+  }
+  const shared = memory && createLink(memory, options?.worker ?? null);
+
+  // All properties, including the internal symbol slots, are declared in one defineProperties call so
+  // the function object keeps fast (non-dictionary) properties; see Internal.ts.
+  const descriptors: PropertyDescriptorMap = {
+    entityCursor: dataSlot(0),
+    frame: dataSlot(0),
+    componentMap: dataSlot(new Map<typeof Schema, WorldComponent>()),
+    componentList: dataSlot([]),
+    componentSchemaStore: dataSlot(new Map<Store, WorldComponent>()),
+    entityMasks: dataSlot([createMasks(shared?.link, worldSize)]),
+    size: dataSlot(worldSize),
+    bitflag: dataSlot(1),
+    entitySparseSet: dataSlot(shared?.entities ?? SparseSet(worldSize + 1)),
+    removed: dataSlot([]),
+    queryMap: dataSlot(new Map<string, Query>()),
+    dirtyQueries: dataSlot(page ? new PageDirtyQueries() : new Set<Query>()),
+    queries: dataSlot(new Set<any>()),
+    systemQueryMap: dataSlot(new Map<string, SystemImpl[]>()),
+    systems: dataSlot([]),
+    drawSystems: dataSlot([]),
+    timing: dataSlot(null),
+    ...(shared && headDescriptors(shared.link)),
+  };
+  for (let i = 0; i < WORLD_INTERNAL_SLOTS.length; i++) {
+    (descriptors as any)[WORLD_INTERNAL_SLOTS[i]] = dataSlot(undefined, false);
+  }
+  const world = Object.defineProperties(worldFn, descriptors) as unknown as World;
+  updateReuseThreshold(world);
+  (world as any)[$capacity] = worldSize;
+  (world as any)[$staleEntities] = new Set<number>();
+  (world as any)[$worker] = shared?.link;
+
+  components.forEach((component) => {
+    registerComponent(world, component);
   });
 
+  const createDrawQueries = (queries: DrawQuery[]) =>
+    queries.forEach(({ types }) => defineQuery(types.map((type) => componentKeyMap.get(type)!))(world));
+  // The queries of the page's draw systems are created where a world without a worker creates them.
+  const pending = page || !memory ? [] : memory.draw.filter(({ depth }) => depth < 0);
+  const isBefore = (query: DrawQuery, [S, schemas]: SystemEntry) =>
+    query.depth === (S.depth ?? 0)
+      ? compareNames(queryKeyOf(query.types), queryKeyOf(schemas.map(({ type }) => type))) < 0
+      : query.depth < (S.depth ?? 0);
+
+  manualSystems.forEach((entry) => {
+    while (pending.length && isBefore(pending[0], entry)) createDrawQueries([pending.shift()!]);
+    world.systems.push(registerSystem(world, ...entry));
+  });
+  createDrawQueries(pending);
+
   const stepSystems: StepEntry[] = [];
-  systemRunList.forEach((entry) => {
-    if (!include(entry)) return;
-    const [SystemConstructor, components] = entry;
-    const system = registerSystem(world, SystemConstructor, components);
+  runSystems.forEach((entry) => {
+    const system = registerSystem(world, ...entry);
     world.systems.push(system);
-    stepSystems.push(makeStepEntry(SystemConstructor, system));
+    stepSystems.push(makeStepEntry(entry[0], system));
   });
   (world as any)[$stepSystems] = stepSystems;
 
-  drawSystemRunList.forEach((entry) => {
-    if (!include(entry as any)) return;
-    const [SystemConstructor, components] = entry;
-    world.drawSystems.push(registerSystem(world, SystemConstructor, components));
+  drawSystems.forEach((entry) => {
+    world.drawSystems.push(registerSystem(world, ...entry));
   });
+  if (!page && memory) createDrawQueries(memory.draw.filter(({ depth }) => depth >= 0));
 
   components.forEach((component) => {
     sortComponentQueries(world, component);
   });
+
+  if (shared) {
+    if (page) {
+      // Known only now, since hooks can be class fields.
+      [...world.systems, ...world.drawSystems].forEach(({ init, cleanup }, i) => {
+        memory!.draw[i].hooks = !!(init || cleanup);
+      });
+    }
+    shared.link.countJoins();
+    shared.link.alloc = null;
+    if (page) {
+      // Only reads from here on.
+      (world as any)[$drawing] = true;
+      (world as any)[$deltaHolder] = readOnlyHolder;
+      options!.worker!.postMessage(memory);
+    }
+  }
 
   return world;
 };
@@ -1245,6 +1480,9 @@ export const createWorld = (size?: number, options?: CreateWorldOptions): World 
 export const getEntityCursor = (world: World) => world.entityCursor;
 
 export const deleteWorld = (world: World) => {
+  const link = workerLink(world);
+  link?.worker?.postMessage({ minecs: "delete", id: link.memory.id });
+  link?.close?.();
   world.componentMap.forEach((component) => {
     free(component.store);
   });
@@ -1267,6 +1505,8 @@ export const hasComponent = <T extends Schema>(world: World, component: Construc
 
 const registerComponent = (world: World, schema: typeof Schema) => {
   if (!schema) throw new Error(`minECS - Cannot register null or undefined component`);
+  const link = workerLink(world);
+  if (link && !link.alloc) unregistered(world, schema);
 
   const queries: Query[] = [];
 
@@ -1276,16 +1516,20 @@ const registerComponent = (world: World, schema: typeof Schema) => {
     }
   });
 
+  const store = schema.createStore(world["size"], link?.alloc ?? undefined);
+  const sharedValues = link ? shareValues(world, link, store) : null;
+
   const worldComponent: WorldComponent = prepareWorldComponent({
     type: schema.type,
     generationId: world["entityMasks"].length - 1,
     bitflag: world["bitflag"],
-    store: schema.createStore(world["size"]),
+    store,
     queries,
     proxies: [],
     schema: schema,
     booleanKeys: (schema as any).__booleanKeys || null,
   });
+  (worldComponent as any)[$sharedValues] = sharedValues;
   world["componentMap"].set(schema, worldComponent);
 
   // Index-addressed so world(schema) finds it with one array read, even in a subset world.
@@ -1304,11 +1548,31 @@ const registerComponent = (world: World, schema: typeof Schema) => {
   incrementBitflag(world);
 };
 
+/** Sends the columns that cannot be shared to the page. */
+const shareValues = (world: World, link: WorldLink, store: Store): ComponentValues | null => {
+  const keys = Object.keys(store).filter((key) => (store[key] as any)?.[$fauxStore]);
+  if (!keys.length) return null;
+  if (link.page) {
+    const reader = (link.reader ??= createValueReader(link));
+    keys.forEach((key) => (store[key] = reader.addColumn(store[key])));
+    return null;
+  }
+  const writer = (link.writer ??= createValueWriter(link));
+  const masks = world["entityMasks"][world["entityMasks"].length - 1];
+  const bitflag = world["bitflag"];
+  const holds = (eid: number) => (masks[eid] & bitflag) !== 0;
+  keys.forEach((key) => ((store[key] as any)[$markShared] = writer.addColumn(store[key], holds)));
+  return writer.group(keys.map((key) => store[key]));
+};
+
+const createMasks = (link: WorldLink | null | undefined, size: number) =>
+  link?.alloc ? new Uint32Array(link.alloc(size * 4)) : new Uint32Array(size);
+
 export const incrementBitflag = (world: World) => {
   world["bitflag"] *= 2;
   if (world["bitflag"] >= 2 ** 31) {
     world["bitflag"] = 1;
-    world["entityMasks"].push(new Uint32Array(world["size"]));
+    world["entityMasks"].push(createMasks(workerLink(world), world["size"]));
   }
 };
 
@@ -1403,6 +1667,8 @@ const getDrawSystems = (world: World): StepEntry[] => {
 };
 
 const runStepSystems = (world: World) => {
+  // A step started by a draw system is still simulation.
+  if ((world as any)[$drawing]) return withDrawing(world, false, () => runStepSystems(world));
   world.frame++;
   const frame = world.frame;
   const entries = getStepSystems(world);
@@ -1418,27 +1684,38 @@ const runStepSystems = (world: World) => {
 };
 
 export const stepWorld = (world: World) => {
+  const link = workerLink(world);
+  if (link?.worker) return link.worker.postMessage({ minecs: "step", id: link.memory.id });
   runStepSystems(world);
+  link?.writer?.flush();
 };
 
 export const stepWorldDraw = (world: ReadOnlyWorld) => {
   const entries = getDrawSystems(world);
   const frame = world.frame;
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!shouldEntryRun(entry, frame)) continue;
-
-    const system = entry.system;
-    if (entry.SystemClass.runEmpty || systemEntities(system, world).length) {
-      system.runAll(world);
-    }
+  const link = workerLink(world);
+  if (link?.page) {
+    link.draws++;
+    entries.forEach(({ system }) => runPageHooks(world, system));
   }
+  withDrawing(world, true, () => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!shouldEntryRun(entry, frame)) continue;
+
+      const system = entry.system;
+      if (entry.SystemClass.runEmpty || systemEntities(system, world).length) {
+        system.runAll(world);
+      }
+    }
+  });
 };
 
 // Marks a SystemTiming as already listed in the current world.timing.systems.
 const $timingListed = Symbol("timingListed");
 
 export const stepWorldTiming = (world: World) => {
+  assertNotPage(world);
   // Initialize world timing for this frame and clear all system timings
   world.timing = { systems: [], totalTime: 0 };
 
@@ -1464,7 +1741,8 @@ export const stepWorldTiming = (world: World) => {
       system.runAll = function (w: World) {
         const t = this.timing;
         if (t && w.timing) {
-          const ents = systemEntities(this, w);
+          // Timing must not commit pending removals.
+          const ents = peekSystemEntities(this, w);
           const start = performance.now();
           originalRunAll(w);
           const elapsed = performance.now() - start;
@@ -1487,6 +1765,7 @@ export const stepWorldTiming = (world: World) => {
 
   // Run all scheduled systems (same as stepWorld)
   runStepSystems(world);
+  workerLink(world)?.writer?.flush();
 };
 
 export const clearWorldTiming = (world: World) => {

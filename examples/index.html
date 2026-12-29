@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>minECS stress test</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./stress/style.css" />
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <canvas id="names"></canvas>
+    <p id="status" role="status">Starting</p>
+
+    <section id="readout" aria-label="Measurements">
+      <p class="lead"><b id="units">–</b> <span id="kind">units</span> updated every tick</p>
+      <p class="lead"><b id="drawn">–</b> of them drawn</p>
+      <canvas id="graph" width="480" height="72" aria-label="Time between frames"></canvas>
+      <dl>
+        <dt>Frames per second</dt>
+        <dd id="fps">–</dd>
+        <dt>Page work per frame</dt>
+        <dd id="frame">–</dd>
+        <dt>Slowest world per tick</dt>
+        <dd id="step">–</dd>
+        <dt>Ticks</dt>
+        <dd id="ticks">–</dd>
+      </dl>
+      <div class="network">
+        <p id="sync">Waiting for a second player</p>
+        <dl>
+          <dt>Tick</dt>
+          <dd id="tick">–</dd>
+          <dt>Commands received</dt>
+          <dd id="traffic">–</dd>
+          <dt>Round trip</dt>
+          <dd id="ping">–</dd>
+        </dl>
+        <button id="corrupt" type="button"></button>
+      </div>
+      <div class="settings">
+        <label>
+          Simulate
+          <select id="set-mode">
+            <option value="water">water</option>
+            <option value="units">units</option>
+          </select>
+        </label>
+        <label>
+          Amount
+          <select id="set-units">
+            <option value="500000">500,000</option>
+            <option value="1000000">1 million</option>
+            <option value="2000000">2 million</option>
+            <option value="4000000">4 million</option>
+            <option value="8000000">8 million</option>
+            <option value="16000000">16 million</option>
+          </select>
+        </label>
+        <label>
+          Worlds
+          <select id="set-worlds">
+            <option>1</option>
+            <option>2</option>
+            <option>4</option>
+            <option>8</option>
+            <option>16</option>
+          </select>
+        </label>
+        <label>
+          Update in
+          <select id="set-workers">
+            <option value="1">workers</option>
+            <option value="0">the page</option>
+          </select>
+        </label>
+        <a href="./two.html">Two players</a>
+      </div>
+    </section>
+
+    <canvas id="minimap" width="440" height="440" aria-label="Whole map"></canvas>
+    <p id="help"></p>
+    <script type="module" src="./stress/main.ts"></script>
+  </body>
+</html>

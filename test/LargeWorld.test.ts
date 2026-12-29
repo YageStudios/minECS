@@ -83,7 +83,7 @@ describe("worlds beyond 65535 entities", () => {
   });
 
   test("the payload uses 16-bit ids up to size 65535 and 32-bit ids above", () => {
-    expect(SERIALIZER_VERSION).toBe(5);
+    expect(SERIALIZER_VERSION).toBe(6);
     const narrow = fill(65535, 65535);
     const narrowPayload = serializeWorld(SerialMode.BINARY, narrow);
     expect(widthByte(narrowPayload)).toBe(2);
@@ -129,23 +129,7 @@ describe("worlds beyond 65535 entities", () => {
 const createWorldLike = (world: World) => deserializeWorld(serializeWorld(SerialMode.JSON, world));
 
 describe("payload compatibility", () => {
-  test("version 4 payloads (16-bit ids, no width byte) are still read", () => {
-    const world = fill(1000, 300);
-    removeEntity(world, 7);
-    addComponent(world, LwData, 3, { s: "v4", v: [9, 8, 7] as any, o: { deep: [] }, list: [] });
-    const v5 = new Uint8Array(serializeWorld(SerialMode.BINARY, world));
-    expect(v5[3]).toBe(2);
-    // v4 is v5 without the width byte.
-    const v4 = new Uint8Array(v5.length - 1);
-    v4.set(v5.subarray(0, 3));
-    v4.set(v5.subarray(4), 3);
-    new DataView(v4.buffer).setUint16(0, 4);
-    const copy = deserializeWorld(v4.buffer);
-    expectSameWorld(world, copy);
-    expect(copy(LwData, 3).s).toBe("v4");
-    expect(Array.from(copy(LwData, 3).v)).toEqual([9, 8, 7]);
-  });
-
+  // Reading version 4 and 5 payloads is covered by parity/legacy.test.ts.
   test("unknown versions and invalid width bytes are rejected", () => {
     const payload = new Uint8Array(serializeWorld(SerialMode.BINARY, fill(10, 3)));
     const future = payload.slice();

@@ -1,0 +1,151 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  background: #090b0e;
+  color: #d5dbe3;
+  font:
+    13px/1.45 ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+p,
+dl {
+  margin: 0;
+}
+[hidden] {
+  display: none !important;
+}
+#map {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+#readout {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  width: 264px;
+  padding: 14px;
+  background: rgb(13 16 21 / 88%);
+  border: 1px solid #2a313b;
+}
+.lead b {
+  font-size: 19px;
+  font-weight: 600;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+#graph {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin: 10px 0;
+  border-bottom: 1px solid #2a313b;
+}
+dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+}
+dt {
+  color: #98a3b1;
+}
+dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.network,
+.settings {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #2a313b;
+}
+.network,
+.online .settings {
+  display: none;
+}
+.online .network {
+  display: block;
+}
+.settings {
+  display: grid;
+  gap: 6px;
+}
+label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #98a3b1;
+}
+select,
+button {
+  font: inherit;
+  color: #d5dbe3;
+  background: #1a1f27;
+  border: 1px solid #39424f;
+  padding: 3px 8px;
+}
+button {
+  width: 100%;
+  margin-top: 10px;
+  padding: 5px;
+  cursor: pointer;
+}
+button:hover,
+select:hover {
+  border-color: #66758a;
+}
+a {
+  color: #6fd0ff;
+}
+#sync {
+  margin-bottom: 8px;
+  color: #98a3b1;
+}
+#sync[data-state="good"] {
+  color: #7fd6a4;
+}
+#sync[data-state="bad"] {
+  color: #ff6b57;
+}
+#minimap {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  width: 220px;
+  height: 220px;
+  border: 1px solid #2a313b;
+  cursor: crosshair;
+  touch-action: none;
+}
+#status {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  padding: 8px 14px;
+  background: rgb(13 16 21 / 92%);
+  border: 1px solid #39424f;
+}
+#help {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  color: #98a3b1;
+  pointer-events: none;
+}
+#names {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

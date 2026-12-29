@@ -24,7 +24,7 @@ export class SparseSetImpl {
     this.sparse = new Uint32Array(initialSize);
   }
 
-  private grow(val: number) {
+  protected grow(val: number) {
     const next = new Uint32Array(Math.max(val + 1, this.sparse.length * 2, 8));
     next.set(this.sparse);
     this.sparse = next;
@@ -43,13 +43,15 @@ export class SparseSetImpl {
   }
 
   has(val: number) {
-    return this.dense[this.sparse[val]] === val;
+    const index = this.sparse[val];
+    // Reading `dense[undefined]` is slow.
+    return index === undefined ? val === undefined : this.dense[index] === val;
   }
 
   add(val: number) {
     const dense = this.dense;
     const sparse = this.sparse;
-    if (dense[sparse[val]] === val) return false;
+    if (this.has(val)) return false;
     const index = dense.push(val) - 1;
     // Fast path for in-range non-negative integers; anything else goes through the validated path.
     if (val >>> 0 === val && val < sparse.length) sparse[val] = index;
@@ -59,9 +61,9 @@ export class SparseSetImpl {
 
   remove(val: number) {
     const dense = this.dense;
+    if (!dense.length || !this.has(val)) return;
     const sparse = this.sparse;
     const index = sparse[val];
-    if (dense[index] !== val) return;
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const swapped = dense.pop()!;
     if (swapped !== val) {
@@ -70,13 +72,32 @@ export class SparseSetImpl {
     }
   }
 
+  /** @internal Same result as `reset(ids)`, writing only what differs. */
+  sync(ids: number[]) {
+    const dense = this.dense;
+    const length = ids.length;
+    if (dense.length > length) dense.length = length;
+    const common = dense.length;
+    for (let i = 0; i < common; i++) {
+      const id = ids[i];
+      if (dense[i] === id && this.sparse[id] === i) continue;
+      dense[i] = id;
+      this.setIndex(id, i);
+    }
+    for (let i = common; i < length; i++) {
+      dense.push(ids[i]);
+      this.setIndex(ids[i], i);
+    }
+  }
+
   // `altSparse` is accepted for backwards compatibility; the index is always rebuilt from `altDense`.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   reset(altDense?: number[], altSparse?: ArrayLike<number>) {
     const dense = this.dense;
-    dense.length = 0;
-    if (altDense) {
+    if (!altDense || altDense === dense) dense.length = 0;
+    else {
       const length = altDense.length;
+      if (dense.length > length) dense.length = length;
       let max = -1;
       for (let i = 0; i < length; i++) {
         const val = altDense[i];
@@ -86,7 +107,7 @@ export class SparseSetImpl {
       const sparse = this.sparse;
       for (let i = 0; i < length; i++) {
         const val = altDense[i];
-        dense.push(val);
+        dense[i] = val;
         if (val >>> 0 === val) sparse[val] = i;
         else this.setIndex(val, i);
       }

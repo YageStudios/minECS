@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "paths": { "minecs": ["../src/index.ts"] } },
+  "include": ["./**/*.ts"],
+  "exclude": []
+}

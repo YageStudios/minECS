@@ -1,4 +1,7 @@
+import type { Alloc } from "./WorldWorker";
 import { TYPES, TYPES_ENUM, TYPES_NAMES, UNSIGNED_MAX } from "./Types";
+
+const allocate: Alloc = (bytes) => new ArrayBuffer(bytes);
 
 const roundToMultiple = (mul: number) => (x: number) => Math.ceil(x / mul) * mul;
 const roundToMultiple4 = roundToMultiple(4);
@@ -196,9 +199,9 @@ export const resetStoreFor = (store: Store, eid: number) => {
   }
 };
 
-const createTypeStore = (type: keyof typeof TYPES, length: number) => {
+const createTypeStore = (type: keyof typeof TYPES, length: number, alloc: Alloc) => {
   const totalBytes = length * TYPES[type].BYTES_PER_ELEMENT;
-  const buffer = new ArrayBuffer(totalBytes);
+  const buffer = alloc(totalBytes);
   const store = new TYPES[type](buffer) as unknown as Store;
   store[$isEidType] = type === TYPES_ENUM.eid;
   return store;
@@ -206,7 +209,7 @@ const createTypeStore = (type: keyof typeof TYPES, length: number) => {
 
 export const parentArray = (store: Store) => store[$parentArray];
 
-const createArrayStore = (metadata: MetaData, type: keyof typeof TYPES, length: number) => {
+const createArrayStore = (metadata: MetaData, type: keyof typeof TYPES, length: number, alloc: Alloc) => {
   const storeSize = metadata[$storeSize];
   const store = new Array(storeSize) as unknown as Store;
   store[$storeType] = type;
@@ -223,12 +226,8 @@ const createArrayStore = (metadata: MetaData, type: keyof typeof TYPES, length: 
   if (!metadata[$storeSubarrays][type]) {
     const arrayElementCount = metadata[$storeArrayElementCounts][type];
 
-    // for threaded impl
-    // const summedBytesPerElement = Array(arrayCount).fill(0).reduce((a, p) => a + TYPES[type].BYTES_PER_ELEMENT, 0)
-    // const totalBytes = roundToMultiple4(summedBytesPerElement * summedLength * size)
-    // const buffer = new SharedArrayBuffer(totalBytes)
-
-    const array = new TYPES[type](roundToMultiple4(arrayElementCount * storeSize)) as unknown as Store;
+    const totalBytes = roundToMultiple4(arrayElementCount * storeSize) * TYPES[type].BYTES_PER_ELEMENT;
+    const array = new TYPES[type](alloc(totalBytes)) as unknown as Store;
     array[$indexType] = TYPES_NAMES[indexType];
     array[$indexBytes] = TYPES[indexType].BYTES_PER_ELEMENT;
 
@@ -276,7 +275,7 @@ const cloneSchema = (schema: any): any => {
   return schema;
 };
 
-export const createStore = (schema: any, size: number): Store => {
+export const createStore = (schema: any, size: number, alloc: Alloc = allocate): Store => {
   const $store = Symbol("store");
 
   if (!schema || !Object.keys(schema).length) {
@@ -323,12 +322,12 @@ export const createStore = (schema: any, size: number): Store => {
   if (schema instanceof Object && Object.keys(schema).length) {
     const recursiveTransform = (a: any, k: any) => {
       if (typeof a[k] === "string") {
-        a[k] = createTypeStore(a[k] as keyof typeof TYPES, size);
+        a[k] = createTypeStore(a[k] as keyof typeof TYPES, size, alloc);
         a[k][$storeBase] = () => stores[$store];
         metadata[$storeFlattened].push(a[k]);
       } else if (isArrayType(a[k])) {
         const [type, length] = a[k];
-        a[k] = createArrayStore(metadata, type, length);
+        a[k] = createArrayStore(metadata, type, length, alloc);
         a[k][$storeBase] = () => stores[$store];
         metadata[$storeFlattened].push(a[k]);
         // Object.seal(a[k])

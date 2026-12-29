@@ -60,6 +60,40 @@ class RenderSystem extends DrawSystemImpl {
 }
 ```
 
+Queries read by a draw system never change the world, so peers can draw at different rates.
+
+### Running a world in a worker
+With the `worker` option the other systems run in a Web Worker, while draw systems stay on the page. Both sides
+read the same memory, so numbers are never copied. Strings, objects and arrays without a fixed length are written
+to that memory when they change, and the page reads them when a draw system asks for them.
+
+```ts
+// page
+const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+const world = createWorld(1_000_000, { worker });
+
+stepWorld(world); // runs the step in the worker and returns at once
+stepWorldDraw(world); // runs the draw systems here
+```
+
+```ts
+// worker.ts, which imports the same components and systems
+const world = await workerWorld();
+addComponent(world, Position, addEntity(world));
+```
+
+*   The page can only read the world. Add, change, load and serialize entities in the worker. Your own messages
+    to the worker arrive in order with the steps, so send a tick's commands before its `stepWorld`.
+*   The page needs `SharedArrayBuffer`, which browsers only have on pages served with
+    `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+*   Change strings, objects and arrays through `world(Component, eid)`. As with deltas, writes to `.store` and edits
+    to an object kept from an earlier step are not noticed.
+*   A frame drawn during a step can show some entities one step ahead of others. The simulation is not affected.
+
+`npm run example:stress` starts a map of water seen from above on http://localhost:5847, where each of its millions of
+cells is an entity. It can also simulate millions of units. http://localhost:5847/two.html has two players on the same
+map, connected over WebRTC. They only exchange commands, and the whole world once when a player joins.
+
 ## Managing Worlds
 
 Worlds manage the state of your entities and components.
@@ -101,7 +135,13 @@ const entities = movementQuery(world);
 
 // Check if a specific entity matches
 const isMatch = movementQuery.has(world, entity);
+
+// Read from UI, network or debug code without affecting the simulation
+const visible = movementQuery.peek(world);
 ```
+
+Calling `movementQuery(world)` can change the order in which entities are later iterated. In a lockstep
+game, only call it from code that every peer runs on the same frame, and use `peek` everywhere else.
 
 ## Serialization
 
@@ -114,6 +154,13 @@ const base64 = serializeWorld(SerialMode.BASE64, world);
 
 const newWorld = deserializeWorld(buffer);
 ```
+
+A peer that joins from a binary or base64 snapshot continues exactly like the host. JSON text cannot hold
+`NaN`, `Infinity`, `-0`, `Map` or `Set`.
+
+An object held in several places is still one object after a snapshot or a delta. Objects that contain
+themselves work in every format except JSON text. Do not store a component accessor or its fixed-length
+array inside an object, other peers only get a copy.
 
 ### Delta Serialization
 Delta serialization tracks changes to component properties, allowing you to transmit only what has changed since the last sync.
@@ -134,6 +181,15 @@ applyDelta(patchBuffer, remoteWorld);
 // Valid only until the next serialize call, so send or copy it right away.
 socket.send(delta.serializeView());
 ```
+
+A world can have several delta serializers, and a world that receives deltas can have its own to relay them.
+
+Apply every delta, in order. Entity and query lists are sent as changes to the previous delta, so `applyDelta`
+throws when one was skipped, even one in which nothing changed. Load a full snapshot to recover: the next
+delta after `serializeWorld` carries whole lists again.
+
+Changes are tracked through component accessors. Deltas miss writes made directly to `component.store`, or
+through an array or object that was read from an accessor before the previous delta.
 
 `serializeWorldView(world)` is the matching zero-copy variant of `serializeWorld(SerialMode.BINARY, world)`.
 `deserializeWorld` and `applyDelta` accept either an `ArrayBuffer` or a `Uint8Array`.

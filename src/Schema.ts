@@ -1,4 +1,5 @@
 import type { Store } from "./Storage";
+import type { Alloc } from "./WorldWorker";
 import { altNumberTypes } from "./Types";
 import clone from "lodash/cloneDeep.js";
 
@@ -12,7 +13,7 @@ export class Schema {
   static readonly index: number;
   static readonly id: number;
   static readonly entityTypes: string[];
-  static createStore: (size: number) => Store;
+  static createStore: (size: number, alloc?: Alloc) => Store;
 
   constructor() {
     const schema = this.constructor as typeof Schema;

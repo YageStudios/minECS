@@ -1,26 +1,128 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion */
 import cloneDeep from "lodash/cloneDeep.js";
 import isEqual from "lodash/isEqual.js";
 import type { Schema } from "./Schema";
 import type { Store } from "./Storage";
-import { $indexBytes, $indexType, $parentArray, $storeFlattened, $tagStore, createShadow } from "./Storage";
-import type { Query, SerializedQuery, SerializedWorld, World, WorldComponent } from "./Types";
+import { $indexBytes, $indexType, $parentArray, $storeFlattened, $tagStore } from "./Storage";
+import type {
+  Query,
+  SerializedEntity,
+  SerializedQuery,
+  SerializedWorld,
+  SharedPath,
+  World,
+  WorldComponent,
+} from "./Types";
 import { SerialMode } from "./Types";
 import type { SparseSet } from "./SparseSet";
 import { Base64 } from "js-base64";
-import { activateDeltaDirtyTracking, clearDeltaDirtyTracking, consumeDeltaDirtyTracking } from "./DeltaTracking";
-import { $serialPlan } from "./Internal";
+import {
+  addDeltaConsumer,
+  clearConsumer,
+  consumeDeltaDirtyTracking,
+  removeDeltaConsumer,
+  resendDeltaConsumers,
+  type DeltaConsumer,
+} from "./DeltaTracking";
+import { $capacity, $serialPlan } from "./Internal";
+import {
+  elementAt,
+  writeElement,
+  INDEX_IO,
+  getScratch,
+  reserve,
+  scratchBuffer,
+  scratchBytes,
+  scratchView,
+  typedIOFor,
+  writeText,
+  writeVarint,
+  type TypedIO,
+} from "./BinaryIO";
+import {
+  addShape,
+  createObjectTable,
+  createShapeTable,
+  resetObjectTable,
+  writeShapes,
+  writeValue,
+  type ObjectTable,
+  type Shape,
+  type ShapeTable,
+} from "./ValueCodec";
+import { assertNotPage } from "./WorldWorker";
 
-type DeltaShadow =
-  | { kind: "subarray"; symbol: symbol }
-  | { kind: "typed"; symbol: symbol }
-  | { kind: "faux"; values: Map<number, any> };
+export { INDEX_IO, TYPED_IO, readLatin1, typedIOFor, writeLatin1, type TypedIO } from "./BinaryIO";
 
-type DeltaState = {
-  changedProps: Map<any, DeltaShadow>;
-  /** Per store, which entities had the component at the last serialize (1 = member), by entity id. */
-  storeEntityCache: Map<any, Uint8Array>;
-  dirtyProps?: Map<any, number[]>;
+type NumberArray = Float64Array;
+
+/** Per column, what has been sent. Starts out as the state of a new world. */
+type DeltaShadows = {
+  masks: Uint32Array[];
+  /** Flat copy per number column. */
+  numbers: Map<Store, NumberArray>;
+  values: ValueShadows;
+  /** Entity list, free list, then members and pending removals per query. Null until a delta has sent them. */
+  lists: number[][] | null;
+  /** Components and queries as last sent. */
+  layout: (string | number)[];
 };
+
+/** An object value as last sent. */
+type SentValue = {
+  /** Its bytes in `ValueShadows.bytes`, and how many fit there. */
+  at: number;
+  length: number;
+  room: number;
+  /** Number of objects in the bytes, and the shapes they refer to. */
+  count: number;
+  shapes: Shape[];
+  /** The source objects, in write order. */
+  objects: object[];
+  /** Their ids in the bytes, or null when equal to the index. */
+  ids: number[] | null;
+};
+
+/** String / object / array columns. A slot is `column * capacity + eid`. */
+type ValueShadows = {
+  columns: Map<Store, number>;
+  props: Store[];
+  /** Per column, its index in the serial plan. */
+  pids: number[];
+  /** Per column and entity: a primitive, a SentValue, or LOST when unknown. */
+  sent: Map<number, any>[];
+  /** The slot holding each source object, or a set of them when it is shared. */
+  holders: Map<object, number | Set<number>>;
+  /** How many objects are shared. */
+  shared: number;
+  /** The bytes of every SentValue. Those from `end` on are free, `unused` of the others too. */
+  bytes: Uint8Array;
+  end: number;
+  unused: number;
+  /** Kept between payloads, so the bytes of an unchanged value stay the same. */
+  shapes: ShapeTable;
+};
+
+const LOST = Symbol("lost");
+
+const createShadows = (): DeltaShadows => ({
+  masks: [],
+  numbers: new Map(),
+  values: {
+    columns: new Map(),
+    props: [],
+    pids: [],
+    sent: [],
+    holders: new Map(),
+    shared: 0,
+    bytes: new Uint8Array(0),
+    end: 0,
+    unused: 0,
+    shapes: createShapeTable(),
+  },
+  lists: null,
+  layout: [],
+});
 
 // v3: sparse-set indices are rebuilt from `dense` on load (no longer serialized) and the
 // write-only `entered` query set was removed.
@@ -29,150 +131,16 @@ type DeltaState = {
 // v5: a width byte after the mode byte (2 or 4) sets the size of entity ids and entity counts in the
 // header (entity list, free list, cursor, world size, query members), so worlds can exceed 65535
 // entities. Worlds of up to 65535 entities keep the v4 two-byte layout. v4 payloads are still read.
-export const SERIALIZER_VERSION = 5;
+// v6: component masks are sent separately from values, so deltas carry removals and reused ids and full
+// payloads carry values left behind by removed components. Object values use ValueCodec instead of JSON.
+// Deltas have a sequence number after the width byte, and mode 2 ones patch the lists of the one before.
+// v4 and v5 payloads are still read.
+export const SERIALIZER_VERSION = 6;
 /** Oldest payload version deserialization still accepts. */
 export const SERIALIZER_MIN_VERSION = 4;
 
-function replacer(key: string, value: any) {
-  if (value instanceof Map) {
-    return {
-      dataType: "Map",
-      value: Array.from(value.entries()),
-    };
-  } else if (value instanceof Set) {
-    return {
-      dataType: "Set",
-      value: Array.from(value),
-    };
-  } else {
-    return value;
-  }
-}
-
 export const UNDEFINED_FLAG = 255;
 export const NULL_FLAG = 254;
-
-/****************************************************
- *
- * Typed IO tables (resolved once per column instead of
- * building `set${Type}` method names per element)
- *
- ****************************************************/
-
-export type TypedIO = {
-  bytes: number;
-  write: (view: DataView, where: number, value: number) => void;
-  read: (view: DataView, where: number) => number;
-};
-
-const io = (
-  bytes: number,
-  write: (view: DataView, where: number, value: number) => void,
-  read: (view: DataView, where: number) => number,
-): TypedIO => ({ bytes, write, read });
-
-const Int8IO = io(
-  1,
-  (v, w, x) => v.setInt8(w, x),
-  (v, w) => v.getInt8(w),
-);
-const Uint8IO = io(
-  1,
-  (v, w, x) => v.setUint8(w, x),
-  (v, w) => v.getUint8(w),
-);
-const Int16IO = io(
-  2,
-  (v, w, x) => v.setInt16(w, x),
-  (v, w) => v.getInt16(w),
-);
-const Uint16IO = io(
-  2,
-  (v, w, x) => v.setUint16(w, x),
-  (v, w) => v.getUint16(w),
-);
-const Int32IO = io(
-  4,
-  (v, w, x) => v.setInt32(w, x),
-  (v, w) => v.getInt32(w),
-);
-const Uint32IO = io(
-  4,
-  (v, w, x) => v.setUint32(w, x),
-  (v, w) => v.getUint32(w),
-);
-const Float32IO = io(
-  4,
-  (v, w, x) => v.setFloat32(w, x),
-  (v, w) => v.getFloat32(w),
-);
-const Float64IO = io(
-  8,
-  (v, w, x) => v.setFloat64(w, x),
-  (v, w) => v.getFloat64(w),
-);
-
-type TypedArrayConstructor = new (...args: any[]) => ArrayBufferView;
-
-export const TYPED_IO = new Map<TypedArrayConstructor, TypedIO>([
-  [Int8Array, Int8IO],
-  [Uint8Array, Uint8IO],
-  [Uint8ClampedArray, Uint8IO],
-  [Int16Array, Int16IO],
-  [Uint16Array, Uint16IO],
-  [Int32Array, Int32IO],
-  [Uint32Array, Uint32IO],
-  [Float32Array, Float32IO],
-  [Float64Array, Float64IO],
-]);
-
-export const INDEX_IO: Record<string, TypedIO> = {
-  Uint8: Uint8IO,
-  Uint16: Uint16IO,
-  Uint32: Uint32IO,
-};
-
-export const typedIOFor = (arr: ArrayBufferView): TypedIO => {
-  const result = TYPED_IO.get(arr.constructor as TypedArrayConstructor);
-  if (!result) throw new Error(`minECS - Unsupported typed array ${arr.constructor.name}`);
-  return result;
-};
-
-/****************************************************
- *
- * Byte-level string IO (one byte per UTF-16 code unit,
- * identical to the historical charCodeAt/setUint8 loop)
- *
- ****************************************************/
-
-const LATIN1_CHUNK = 8192;
-
-export const writeLatin1 = (bytes: Uint8Array, where: number, str: string) => {
-  const length = str.length;
-  if (where + length > bytes.length) {
-    throw new RangeError("minECS - serialization buffer too small");
-  }
-  for (let i = 0; i < length; i++) {
-    bytes[where + i] = str.charCodeAt(i);
-  }
-  return where + length;
-};
-
-export const readLatin1 = (bytes: Uint8Array, where: number, length: number): string => {
-  if (length <= LATIN1_CHUNK) {
-    return String.fromCharCode.apply(null, bytes.subarray(where, where + length) as unknown as number[]);
-  }
-  let out = "";
-  for (let i = 0; i < length; i += LATIN1_CHUNK) {
-    const end = Math.min(length, i + LATIN1_CHUNK);
-    out += String.fromCharCode.apply(null, bytes.subarray(where + i, where + end) as unknown as number[]);
-  }
-  return out;
-};
-
-const isPrimitiveValue = (value: any): boolean => {
-  return value === null || (typeof value !== "object" && typeof value !== "function");
-};
 
 const isPlainObject = (value: any): boolean => {
   const proto = Object.getPrototypeOf(value);
@@ -185,20 +153,26 @@ const isPlainObject = (value: any): boolean => {
  */
 export const fastClone = (value: any): any => {
   if (value === null || typeof value !== "object") return value;
+  const proto = Object.getPrototypeOf(value);
   if (Array.isArray(value)) {
-    if (Object.getPrototypeOf(value) !== Array.prototype) return cloneDeep(value);
+    if (proto !== Array.prototype) return cloneDeep(value);
     const length = value.length;
     const out = new Array(length);
-    for (let i = 0; i < length; i++) out[i] = fastClone(value[i]);
+    for (let i = 0; i < length; i++) {
+      const item = value[i];
+      // Keep holes.
+      if (item !== undefined || i in value) out[i] = fastClone(item);
+    }
     return out;
   }
-  if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+  const isPlain = proto === Object.prototype;
+  if (!isPlain && ArrayBuffer.isView(value) && !(value instanceof DataView)) {
     // Copy just the elements. cloneDeep would copy the whole backing buffer, which for store
     // subarrays is the entire column.
     return (value as any).slice();
   }
-  if (!isPlainObject(value)) return cloneDeep(value);
-  const out: any = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+  if (!isPlain && proto !== null) return cloneDeep(value);
+  const out: any = isPlain ? {} : Object.create(null);
   const keys = Object.keys(value);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
@@ -211,6 +185,100 @@ export const fastClone = (value: any): any => {
         configurable: true,
       });
     } else out[key] = fastClone(value[key]);
+  }
+  return out;
+};
+
+/**
+ * `hit` is set when an object came up more than once. Until then `seen` finds repeats with one lookup per
+ * object, and `clones` is only built from `sources` and `copies` at the first repeat.
+ */
+export type CloneMemo = {
+  seen: Set<object>;
+  sources: object[];
+  copies: any[];
+  clones: Map<object, any> | null;
+  hit: boolean;
+};
+
+export const createCloneMemo = (): CloneMemo => ({
+  seen: new Set(),
+  sources: [],
+  copies: [],
+  clones: null,
+  hit: false,
+});
+
+const knownClone = (value: object, memo: CloneMemo): any => {
+  if (memo.clones === null) {
+    const { seen, sources, copies } = memo;
+    const { size } = seen;
+    seen.add(value);
+    if (seen.size !== size) return undefined;
+    memo.clones = new Map();
+    for (let i = 0; i < sources.length; i++) memo.clones.set(sources[i], copies[i]);
+  }
+  return memo.clones.get(value);
+};
+
+const keepClone = (value: object, clone: any, memo: CloneMemo) => {
+  if (memo.clones !== null) memo.clones.set(value, clone);
+  else {
+    memo.sources.push(value);
+    memo.copies.push(clone);
+  }
+  return clone;
+};
+
+/** fastClone that keeps shared references shared. */
+export const cloneShared = (value: any, memo: CloneMemo): any => {
+  if (value === null || typeof value !== "object") return value;
+  const known = knownClone(value, memo);
+  if (known !== undefined) {
+    memo.hit = true;
+    return known;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Array.prototype) {
+    const out = keepClone(value, new Array(value.length), memo);
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      // Keep holes.
+      if (item !== undefined || i in value) out[i] = cloneShared(item, memo);
+    }
+    return out;
+  }
+  if (proto === Map.prototype) {
+    const out = keepClone(value, new Map(), memo);
+    (value as Map<any, any>).forEach((v, k) => out.set(cloneShared(k, memo), cloneShared(v, memo)));
+    return out;
+  }
+  if (proto === Set.prototype) {
+    const out = keepClone(value, new Set(), memo);
+    (value as Set<any>).forEach((v) => out.add(cloneShared(v, memo)));
+    return out;
+  }
+  const isPlain = proto === Object.prototype;
+  // Class instances keep their prototype. Built-ins are left to fastClone.
+  if (
+    (!isPlain || value[Symbol.toStringTag] !== undefined) &&
+    Object.prototype.toString.call(value) !== "[object Object]"
+  )
+    return keepClone(value, fastClone(value), memo);
+  const out = keepClone(value, isPlain ? {} : Object.create(proto), memo);
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const part = cloneShared(value[key], memo);
+    // Assigning could run a setter ("__proto__" or one of the class).
+    if (isPlain && key !== "__proto__") out[key] = part;
+    else
+      Object.defineProperty(out, key, {
+        value: part,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
   }
   return out;
 };
@@ -241,17 +309,6 @@ export const fastEqual = (a: any, b: any): boolean => {
     if (!Object.prototype.hasOwnProperty.call(b, key) || !fastEqual(a[key], b[key])) return false;
   }
   return true;
-};
-
-const cloneShadowValue = (value: any): any => {
-  return isPrimitiveValue(value) ? value : fastClone(value);
-};
-
-const shadowValuesEqual = (a: any, b: any): boolean => {
-  if (isPrimitiveValue(a) && isPrimitiveValue(b)) {
-    return Object.is(a, b);
-  }
-  return fastEqual(a, b);
 };
 
 export type ValueConfig = {
@@ -290,73 +347,6 @@ export const configInfo = (config: ValueConfig): ConfigInfo => {
     configInfoCache.set(config, info);
   }
   return info;
-};
-
-// Out-parameter for serializeValue: complex (object/array) values that go to the JSON block, keyed by
-// property name. Reset by the caller before each top-level value.
-let complexOut: { [key: string]: any } | null = null;
-
-const serializeValue = (where: number, key: string, value: any, config: ValueConfig): number => {
-  // Flag byte plus the widest fixed-size value (a float64).
-  reserve(where, 9);
-  if (value === null) {
-    scratchView!.setUint8(where, NULL_FLAG);
-    return where + 1;
-  }
-  if (value === undefined) {
-    scratchView!.setUint8(where, UNDEFINED_FLAG);
-    return where + 1;
-  }
-  scratchView!.setUint8(where, 0);
-  where += 1;
-
-  const info = configInfo(config);
-
-  switch (info.type) {
-    case "string":
-      reserve(where, 1 + value.length);
-      scratchView!.setUint8(where, value.length);
-      where += 1;
-      where = writeLatin1(scratchBytes!, where, value);
-      break;
-    case "object":
-      if (info.complex) {
-        (complexOut || (complexOut = {}))[key] = value;
-      } else {
-        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-        const properties = config.properties!;
-        const keys = Object.keys(properties);
-        for (let i = 0; i < keys.length; i++) {
-          const propKey = keys[i];
-          where = serializeValue(where, propKey, value[propKey], properties[propKey]);
-        }
-      }
-      break;
-    case "array":
-      if (info.complex && value.length) {
-        (complexOut || (complexOut = {}))[key] = value;
-      } else {
-        reserve(where, 2);
-        scratchView!.setUint16(where, value.length);
-        where += 2;
-        for (let i = 0; i < value.length; i++) {
-          where = serializeValue(where, "index", value[i], config.items);
-        }
-      }
-      break;
-    case "number":
-      scratchView!.setFloat64(where, value);
-      where += 8;
-      break;
-    case "boolean":
-      scratchView!.setUint8(where, value ? 1 : 0);
-      where += 1;
-      break;
-    default:
-      throw new Error(`Unsupported object type: ${config.type}`);
-  }
-
-  return where;
 };
 
 type PropKind = 0 | 1 | 2 | 3; // tag | subarray | typed | faux
@@ -424,265 +414,480 @@ export const getSerialPlan = (world: World): ColumnPlan[] => {
   return columns;
 };
 
-const serializeEntities = (world: World, where: number, deltaState?: DeltaState, mode: number = 0): number => {
-  // The scratch buffer can be replaced while writing (see reserve), so these are refreshed after
-  // every reserve.
-  let view = scratchView!;
-  const changedProps = deltaState ? deltaState.changedProps : null;
-  const columns = getSerialPlan(world);
-  const storeEntityCache = deltaState ? deltaState.storeEntityCache : null;
-  const dirtyProps = deltaState?.dirtyProps;
-  const entityMasks = world.entityMasks;
+const writeIndex = (view: DataView, where: number, value: number, wide: boolean) =>
+  wide ? view.setUint32(where, value) : view.setUint16(where, value);
 
-  const complexEntityData: any = {};
+/** An index up to which `flat` holds only +0, found by comparing whole words. */
+const skipZeros = (flat: NumberArray, end: number): number => {
+  if (flat.byteOffset % 4) return 0;
+  const bytes = flat.BYTES_PER_ELEMENT;
+  const words = new Int32Array(flat.buffer, flat.byteOffset, Math.floor((Math.min(end, flat.length) * bytes) / 4));
+  let i = 0;
+  while (i < words.length && words[i] === 0) i++;
+  return Math.floor((i * 4) / bytes);
+};
 
-  reserve(where, 4);
-  view = scratchView!;
-  const whereEntitySize = where;
-  where += 4;
+const patchCount = (countWhere: number, count: number) => scratchView!.setUint32(countWhere, count);
 
-  const ents = world["entitySparseSet"].dense;
+const isObject = (value: any): value is object => value !== null && typeof value === "object";
 
-  const storeEntityListCache = new Map<any, number[]>();
+/** Marks every sent value as unknown, so all of them are sent again. */
+const forgetValues = (values: ValueShadows) => {
+  values.holders.clear();
+  values.sent.forEach((sent) => sent.forEach((_, eid) => sent.set(eid, LOST)));
+  values.shared = values.end = values.unused = 0;
+};
 
-  // iterate over component props
-  for (let pid = 0; pid < columns.length; pid++) {
-    const column = columns[pid];
-    const prop: any = column.prop;
-    const store = column.store;
-    const component = column.component;
-    const componentType = column.componentType;
-    const componentMasks = entityMasks[component.generationId];
-    const componentBitflag = component.bitflag;
-    const deltaShadow = changedProps ? changedProps.get(prop) : undefined;
-    const shadow = deltaShadow && "symbol" in deltaShadow ? prop[deltaShadow.symbol] : null;
+const hold = (values: ValueShadows, object: object, slot: number) => {
+  const { holders } = values;
+  const current = holders.get(object);
+  if (current === undefined) holders.set(object, slot);
+  else if (typeof current === "object") current.add(slot);
+  else if (current !== slot) {
+    holders.set(object, new Set([current, slot]));
+    values.shared++;
+  }
+};
 
-    // Per-column invariants (resolved once per world layout).
-    const kind = column.kind;
-    const elementIO = column.elementIO;
-    const indexIO = column.indexIO;
-    const indexBytes = column.indexBytes;
-    const fauxKey = column.fauxKey;
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const fauxConfig = column.fauxConfig!;
-
-    let entitiesToProcess: number[] = [];
-
-    let prevMembers: Uint8Array | null = null;
-    if (storeEntityCache) {
-      let members = storeEntityCache.get(store);
-      if (!members || members.length < world.size) {
-        const grown = new Uint8Array(world.size);
-        if (members) grown.set(members);
-        members = grown;
-        storeEntityCache.set(store, members);
-      }
-      prevMembers = members;
-    }
-
-    if (mode === 1 && deltaState) {
-      const dirtyList = dirtyProps?.get(prop);
-      if (!dirtyList || dirtyList.length === 0) {
-        continue;
-      }
-      entitiesToProcess = dirtyList;
-    } else {
-      let storeEntities = storeEntityListCache.get(store);
-      if (!storeEntities) {
-        storeEntities = [];
-        for (let i = 0; i < ents.length; i++) {
-          const eid = ents[i];
-          if ((componentMasks[eid] & componentBitflag) === componentBitflag) {
-            storeEntities.push(eid);
-          }
-        }
-        storeEntityListCache.set(store, storeEntities);
-        // Once per store: every column of a store has the same members.
-        if (prevMembers) {
-          prevMembers.fill(0);
-          for (let i = 0; i < storeEntities.length; i++) prevMembers[storeEntities[i]] = 1;
-        }
-      }
-      entitiesToProcess = storeEntities;
-    }
-
-    // Room for the pid, the count and every fixed-size entry; faux values reserve as they write.
-    const subLength = kind === 1 && entitiesToProcess.length ? prop[entitiesToProcess[0]].length : 0;
-    const entryBytes =
-      kind === 1 ? 4 + indexBytes + subLength * (indexBytes + elementIO!.bytes) : kind === 2 ? 4 + elementIO!.bytes : 4;
-    reserve(where, 6 + entitiesToProcess.length * entryBytes);
-    view = scratchView!;
-
-    // write pid
-    view.setUint16(where, pid);
-    where += 2;
-
-    // save space for entity count
-    const countWhere = where;
-    where += 4;
-
-    let writeCount = 0;
-
-    // write eid,val
-    for (let i = 0; i < entitiesToProcess.length; i++) {
-      const eid = entitiesToProcess[i];
-      const isCurrentMember = (componentMasks[eid] & componentBitflag) === componentBitflag;
-      let newlyAddedComponent = false;
-
-      if (mode === 1 && prevMembers) {
-        newlyAddedComponent = isCurrentMember && prevMembers[eid] === 0;
-        prevMembers[eid] = isCurrentMember ? 1 : 0;
-      }
-
-      if (!isCurrentMember) {
-        continue;
-      }
-
-      const rewindWhere = where;
-
-      // write eid
-      view.setUint32(where, eid);
-      where += 4;
-
-      // if it's a tag store we can stop here
-      if (kind === 0) {
-        if (mode === 1 && !newlyAddedComponent) {
-          where = rewindWhere;
-          continue;
-        }
-        writeCount++;
-        continue;
-      }
-
-      if (kind === 1) {
-        // fixed-length typed array property: write (index, value) pairs
-        const sub = prop[eid];
-        const length = sub.length;
-        const shadowSub = shadow ? shadow[eid] : null;
-        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-        const idxIO = indexIO!;
-        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-        const elemIO = elementIO!;
-        const elemBytes = elemIO.bytes;
-
-        // save space for count of dirty array elements
-        const countWhere2 = where;
-        where += indexBytes;
-
-        let arrayWriteCount = 0;
-
-        for (let j = 0; j < length; j++) {
-          const value = sub[j];
-          if (shadowSub) {
-            const changed = shadowSub[j] !== value;
-
-            // sync shadow
-            shadowSub[j] = value;
-
-            // if state has not changed since the last call
-            // todo: if newly added then entire component will serialize (instead of only changed values)
-            if (mode === 1 && !changed && !newlyAddedComponent) {
-              // skip writing this value
-              continue;
-            }
-          }
-
-          // write array index
-          idxIO.write(view, where, j);
-          where += indexBytes;
-
-          // write value at that index
-          elemIO.write(view, where, value);
-          where += elemBytes;
-          arrayWriteCount++;
-        }
-
-        if (arrayWriteCount > 0) {
-          // write total element count
-          idxIO.write(view, countWhere2, arrayWriteCount);
-          writeCount++;
-        } else {
-          where = rewindWhere;
-          continue;
-        }
-      } else {
-        if (mode === 1 && deltaShadow && !newlyAddedComponent) {
-          if (deltaShadow.kind === "typed") {
-            const typedShadow = prop[deltaShadow.symbol];
-            const changed = !Object.is(typedShadow[eid], prop[eid]);
-            typedShadow[eid] = prop[eid];
-            if (!changed) {
-              where = rewindWhere;
-              continue;
-            }
-          } else if (deltaShadow.kind === "faux") {
-            const previous = deltaShadow.values.get(eid);
-            const current = prop[eid];
-            if (shadowValuesEqual(previous, current)) {
-              where = rewindWhere;
-              continue;
-            }
-            deltaShadow.values.set(eid, cloneShadowValue(current));
-          }
-        }
-
-        if (kind === 2) {
-          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-          const elemIO = elementIO!;
-          elemIO.write(view, where, prop[eid]);
-          where += elemIO.bytes;
-        } else {
-          complexOut = null;
-          where = serializeValue(where, fauxKey, prop[eid], fauxConfig);
-          // Room for the next entity id (the column reserve only covered the first one).
-          reserve(where, 4);
-          view = scratchView!;
-          if (complexOut !== null) {
-            const complexValue = (complexOut as { [key: string]: any })[fauxKey];
-            complexOut = null;
-            if (complexValue !== undefined) {
-              const entityData = complexEntityData[eid] || (complexEntityData[eid] = {});
-              const componentData = entityData[componentType] || (entityData[componentType] = {});
-              // Stored as a value; the whole block is JSON-encoded once below.
-              componentData[fauxKey] = complexValue;
-            }
-          }
-        }
-
-        if (deltaShadow && (mode === 0 || newlyAddedComponent)) {
-          if (deltaShadow.kind === "typed") {
-            prop[deltaShadow.symbol][eid] = prop[eid];
-          } else if (deltaShadow.kind === "faux") {
-            deltaShadow.values.set(eid, cloneShadowValue(prop[eid]));
-          }
-        }
-
-        writeCount++;
-      }
-    }
-
-    if (writeCount > 0) {
-      // write how many eid/value pairs were written
-      view.setUint32(countWhere, writeCount);
-    } else {
-      // if nothing was written (diffed with no changes)
-      // then move cursor back 6 bytes (remove PID and countWhere space)
-      where -= 6;
+const release = (values: ValueShadows, object: object, slot: number) => {
+  const { holders } = values;
+  const current = holders.get(object);
+  if (current === slot) holders.delete(object);
+  else if (typeof current === "object") {
+    current.delete(slot);
+    if (current.size === 1) {
+      holders.set(object, current.values().next().value as number);
+      values.shared--;
     }
   }
+};
 
-  const entitySize = where - whereEntitySize - 4;
-  view.setUint32(whereEntitySize, entitySize);
+/** Makes room for `length` more bytes. */
+const growSentBytes = (values: ValueShadows, length: number) => {
+  const used = values.end - values.unused;
+  const old = values.bytes;
+  const next = new Uint8Array(Math.max(1024, (used + length) * 2));
+  let end = 0;
+  values.sent.forEach((sent) =>
+    sent.forEach((entry) => {
+      if (!isObject(entry)) return;
+      const value = entry as SentValue;
+      next.set(old.subarray(value.at, value.at + value.length), end);
+      value.at = end;
+      end += value.room;
+    }),
+  );
+  values.bytes = next;
+  values.end = end;
+  values.unused = 0;
+};
 
-  const complexEntityDataBuffer = JSON.stringify(complexEntityData, replacer);
+const keepBytes = (values: ValueShadows, value: SentValue, from: number, length: number) => {
+  if (length > value.room) {
+    values.unused += value.room;
+    value.length = value.room = 0;
+    const room = length + (length >> 3);
+    if (values.end + room > values.bytes.length) growSentBytes(values, room);
+    value.at = values.end;
+    value.room = room;
+    values.end += room;
+  }
+  value.length = length;
+  const { bytes } = values;
+  const source = scratchBytes!;
+  const { at } = value;
+  if (length > 64) bytes.set(source.subarray(from, from + length), at);
+  else for (let i = 0; i < length; i++) bytes[at + i] = source[from + i];
+};
 
-  reserve(where, 4 + complexEntityDataBuffer.length);
-  scratchView!.setUint32(where, complexEntityDataBuffer.length);
+/**
+ * Finds the values a delta has to send, per column, and updates the shadows.
+ *
+ * An edit only marks the slot it was made through, so when a slot changed, the other slots holding its
+ * objects are checked too. A slot is sent when its contents changed or when it starts or stops sharing.
+ */
+const findChangedValues = (
+  columns: ColumnPlan[],
+  values: ValueShadows,
+  where: number,
+  pending: DeltaConsumer | null,
+  limit: number,
+  capacity: number,
+  force: boolean,
+  resend: boolean,
+): (Set<number> | undefined)[] => {
+  const { props, sent, holders } = values;
+  const changed: (Set<number> | undefined)[] = [];
+  const alone = createObjectTable(values.shapes);
+  let lastShapes: Shape[] = [];
+  // Slots that share an object with a changed one, and the objects already followed.
+  const queue = new Set<number>();
+  const followed = new Set<object>();
+
+  const isElsewhere = (object: object | undefined, slot: number) => {
+    const current = object && holders.get(object);
+    return current !== undefined && current !== slot;
+  };
+  const follow = (objects: object[], slot: number) => {
+    for (let i = 0; i < objects.length; i++) {
+      if (values.shared === 0) return;
+      const current = holders.get(objects[i]);
+      if (typeof current !== "object" || followed.has(objects[i])) continue;
+      followed.add(objects[i]);
+      current.forEach((other) => {
+        if (other !== slot) queue.add(other);
+      });
+    }
+  };
+  const visit = (column: number, eid: number, forced: boolean) => {
+    let value: any = (props[column] as any)[eid];
+    const type = typeof value;
+    if (type === "function" || type === "symbol") value = undefined;
+    const columnSent = sent[column];
+    const previous = columnSent.get(eid);
+    const before: SentValue | null = isObject(previous) ? (previous as SentValue) : null;
+    const slot = column * capacity + eid;
+
+    if (!isObject(value)) {
+      if (!forced && Object.is(previous, value)) return;
+      if (before) {
+        follow(before.objects, slot);
+        for (let i = 0; i < before.objects.length; i++) release(values, before.objects[i], slot);
+        values.unused += before.room;
+      }
+      if (value === undefined) columnSent.delete(eid);
+      else columnSent.set(eid, value);
+      (changed[column] ??= new Set()).add(eid);
+      return;
+    }
+
+    resetObjectTable(alone);
+    const length = writeValue(where, value, alone) - where;
+    let sameBytes = before !== null && before.length === length;
+    if (sameBytes) {
+      const bytes = scratchBytes!;
+      const sentBytes = values.bytes;
+      const { at } = before!;
+      for (let i = 0; sameBytes && i < length; i++) sameBytes = sentBytes[at + i] === bytes[where + i];
+    }
+    let send = forced || !sameBytes;
+
+    const { objects: written, count } = alone;
+    let sameObjects = before !== null && before.objects.length === count;
+    for (let i = 0; sameObjects && i < count; i++) sameObjects = before!.objects[i] === written[i];
+    if (sameBytes && sameObjects) {
+      if (send) {
+        if (resend) follow(before!.objects, slot);
+        (changed[column] ??= new Set()).add(eid);
+      }
+      return;
+    }
+
+    const objects = sameObjects ? before!.objects : written.slice(0, count);
+    if (!sameObjects) {
+      for (let i = 0; i < objects.length; i++) hold(values, objects[i], slot);
+      if (before && !send) {
+        // Same contents in different objects: only matters when one of them is shared.
+        const most = Math.max(objects.length, before.objects.length);
+        for (let i = 0; i < most && !send; i++) {
+          const [was, is] = [before.objects[i], objects[i]];
+          send = was !== is && (isElsewhere(was, slot) || isElsewhere(is, slot));
+        }
+      }
+    }
+    if (send) {
+      if (before) follow(before.objects, slot);
+      follow(objects, slot);
+      (changed[column] ??= new Set()).add(eid);
+    }
+    if (before && !sameObjects) {
+      const kept = objects.length > 8 ? new Set(objects) : null;
+      for (let i = 0; i < before.objects.length; i++) {
+        const object = before.objects[i];
+        if (!(kept ? kept.has(object) : objects.includes(object))) release(values, object, slot);
+      }
+    }
+
+    let entry = before;
+    if (entry === null) {
+      entry = { at: 0, length: 0, room: 0, count: 0, shapes: lastShapes, objects, ids: null };
+      columnSent.set(eid, entry);
+    }
+    if (!sameBytes) keepBytes(values, entry, where, length);
+    entry.count = alone.next;
+    // Most values have the same shapes as the one before.
+    const { used, numbers } = alone;
+    let sameShapes = used.length === lastShapes.length;
+    for (let i = 0; sameShapes && i < used.length; i++) sameShapes = used[i] === lastShapes[i];
+    if (!sameShapes) lastShapes = used;
+    entry.shapes = lastShapes;
+    entry.objects = objects;
+    let isIndex = true;
+    for (let i = 0; isIndex && i < count; i++) isIndex = numbers[i] === i;
+    entry.ids = isIndex ? null : numbers.slice(0, count);
+  };
+
+  const everything = pending !== null && pending.resync;
+  if (everything || force) forgetValues(values);
+  for (let pid = 0; pid < columns.length; pid++) {
+    const { prop, kind } = columns[pid];
+    if (kind !== 3) continue;
+    let column = values.columns.get(prop);
+    if (column === undefined) {
+      column = props.length;
+      values.columns.set(prop, column);
+      props.push(prop);
+      sent.push(new Map());
+    }
+    values.pids[column] = pid;
+    if (pending && !everything) {
+      const dirty = pending.dirty.get(prop);
+      if (dirty) {
+        for (let i = 0; i < dirty.length; i++) {
+          const eid = dirty[i];
+          if (eid >= 0 && eid < capacity && Number.isInteger(eid)) visit(column, eid, force || resend);
+        }
+      }
+      if (dirty !== null && !force) continue;
+      for (let eid = 0; eid < limit; eid++) visit(column, eid, (force || resend) && dirty === null);
+    } else for (let eid = 0; eid < limit; eid++) visit(column, eid, force);
+  }
+  // Also visits slots added during the loop.
+  for (const slot of queue) visit(Math.floor(slot / capacity), slot % capacity, resend);
+  return changed;
+};
+
+/** Looks up objects in values the replicas already have. */
+const heldObjects = (
+  { holders, sent, pids }: ValueShadows,
+  changed: (Set<number> | undefined)[],
+  capacity: number,
+): ObjectTable["held"] => {
+  // Object positions per large value, built on first use.
+  const positions = new Map<SentValue, Map<object, number>>();
+  const indexIn = (value: SentValue, object: object): number => {
+    const { objects } = value;
+    if (objects.length <= 16) return objects.lastIndexOf(object);
+    let known = positions.get(value);
+    if (known === undefined) positions.set(value, (known = new Map(objects.map((o, i) => [o, i]))));
+    return known.get(object)!;
+  };
+  const locate = (object: object, slot: number) => {
+    const column = Math.floor(slot / capacity);
+    const eid = slot % capacity;
+    if (changed[column]?.has(eid)) return null;
+    const value = sent[column].get(eid) as SentValue;
+    const index = indexIn(value, object);
+    return { column: pids[column], eid, id: value.ids ? value.ids[index] : index };
+  };
+  return (object) => {
+    const current = holders.get(object);
+    if (current === undefined) return null;
+    if (typeof current === "number") return locate(object, current);
+    for (const slot of current) {
+      const found = locate(object, slot);
+      if (found) return found;
+    }
+    return null;
+  };
+};
+
+/**
+ * Writes the masks and values that differ from the shadows (or from a new world when there are none), and
+ * updates the shadows. Full payloads cover every id up to the cursor, deltas the pending ids. `failed`
+ * and `pending.resend` send pending values without comparing them.
+ */
+const serializeEntities = (
+  world: World,
+  where: number,
+  wide: boolean,
+  shadows: DeltaShadows | null,
+  pending: DeltaConsumer | null,
+  failed: boolean,
+): number => {
+  const capacity: number = (world as any)[$capacity] ?? world.size;
+  const eidBytes = wide ? 4 : 2;
+  const everything = pending !== null && pending.resync;
+  const resend = pending !== null && pending.resend;
+  const force = failed || resend;
+  const isValid = (eid: number) => eid >= 0 && eid < capacity && Number.isInteger(eid);
+  // null means every id below `limit`.
+  const limit = pending ? capacity : Math.min(world.entityCursor, capacity);
+
+  // component masks
+  const entityMasks = world.entityMasks;
+  const generations = shadows ? Math.max(entityMasks.length, shadows.masks.length) : entityMasks.length;
+  const maskIds = pending && !everything ? pending.entities : null;
+  const maskCount = maskIds ? maskIds.length : limit;
+  reserve(where, 2);
+  scratchView!.setUint16(where, generations);
+  where += 2;
+  for (let g = 0; g < generations; g++) {
+    const masks: Uint32Array | undefined = entityMasks[g];
+    const shadow = shadows ? (shadows.masks[g] ??= new Uint32Array(capacity)) : null;
+    reserve(where, 4);
+    const countWhere = where;
+    where += 4;
+    let count = 0;
+    let view = scratchView!;
+    for (let i = 0; i < maskCount; i++) {
+      const eid = maskIds ? maskIds[i] : i;
+      // Generations can be missing or shorter than the capacity after a load.
+      const mask = masks === undefined ? 0 : masks[eid] >>> 0;
+      if (shadow ? (!force && shadow[eid] === mask) || !isValid(eid) : mask === 0) continue;
+      if (shadow) shadow[eid] = mask;
+      if (where + eidBytes + 4 > view.byteLength) {
+        reserve(where, eidBytes + 4);
+        view = scratchView!;
+      }
+      writeIndex(view, where, eid, wide);
+      view.setUint32(where + eidBytes, mask);
+      where += eidBytes + 4;
+      count++;
+    }
+    patchCount(countWhere, count);
+  }
+
+  // component values
+  const columns = getSerialPlan(world);
+  const values = shadows ? shadows.values : null;
+  const changedValues =
+    values &&
+    findChangedValues(columns, values, where, pending, limit, capacity, failed || (resend && everything), resend);
+  const table = createObjectTable(
+    values ? values.shapes : createShapeTable(),
+    values && heldObjects(values, changedValues!, capacity),
+  );
+  // The position of the shapes, which are only known after the values. 0 without any.
+  reserve(where, 6);
+  const shapesWhere = where;
   where += 4;
+  const columnCountWhere = where;
+  where += 2;
+  let columnCount = 0;
+  for (let pid = 0; pid < columns.length; pid++) {
+    const { prop, kind, elementIO, indexIO, indexBytes } = columns[pid];
+    if (kind === 0) continue;
+    let ids: ArrayLike<number> | null = null;
+    if (kind === 3) {
+      if (changedValues) ids = Array.from(changedValues[values!.columns.get(prop)!] ?? []);
+    } else if (pending && !everything) {
+      const dirty = pending.dirty.get(prop);
+      if (dirty === undefined) continue;
+      ids = dirty;
+    }
+    const idCount = ids ? ids.length : limit;
+    if (!idCount) continue;
 
-  where = writeLatin1(scratchBytes!, where, complexEntityDataBuffer);
+    reserve(where, 6);
+    const columnWhere = where;
+    where += 6;
+    let count = 0;
 
-  return where;
+    if (kind === 3) {
+      const sent = values && values.sent[values.columns.get(prop)!];
+      for (let i = 0; i < idCount; i++) {
+        const eid = ids ? ids[i] : i;
+        const value: any = prop[eid];
+        const type = typeof value;
+        if (!sent && (type === "undefined" || type === "function" || type === "symbol")) continue;
+        reserve(where, eidBytes);
+        writeIndex(scratchView!, where, eid, wide);
+        where += eidBytes;
+        const entry = sent && isObject(value) ? (sent.get(eid) as SentValue) : null;
+        if (entry && (values!.shared === 0 || entry.objects.every((o) => typeof values!.holders.get(o) === "number"))) {
+          // Nothing in it is shared, so the bytes can be reused.
+          const { at, length } = entry;
+          reserve(where, length);
+          const bytes = scratchBytes!;
+          const from = values!.bytes;
+          if (length > 64) bytes.set(from.subarray(at, at + length), where);
+          else for (let i = 0; i < length; i++) bytes[where + i] = from[at + i];
+          where += length;
+          table.next += entry.count;
+          const { shapes } = entry;
+          for (let j = 0; j < shapes.length; j++) addShape(table, shapes[j]);
+        } else where = writeValue(where, value, table);
+        count++;
+      }
+    } else {
+      const flat: NumberArray = kind === 1 ? prop[$parentArray] : prop;
+      let shadow: NumberArray | null = null;
+      if (shadows) {
+        shadow = shadows.numbers.get(prop) ?? null;
+        if (!shadow) {
+          shadow = new (flat.constructor as any)(flat.length) as NumberArray;
+          shadows.numbers.set(prop, shadow);
+          if (!pending) {
+            // The first payload: all of it is compared with 0 and remembered.
+            shadow.set(flat.subarray(0, limit * (kind === 2 ? 1 : prop.length ? prop[0].length : 0)));
+            shadow = null;
+          }
+        }
+      }
+      const { id, bytes: elemBytes } = elementIO!;
+
+      if (kind === 2) {
+        const entryBytes = eidBytes + elemBytes;
+        let view = scratchView!;
+        for (let i = pending ? 0 : skipZeros(flat, limit); i < idCount; i++) {
+          const eid = ids ? ids[i] : i;
+          const value = elementAt(flat, eid, id);
+          if ((!force && Object.is(shadow ? elementAt(shadow, eid, id) : 0, value)) || (ids && !isValid(eid))) continue;
+          if (shadow) shadow[eid] = value;
+          if (where + entryBytes > view.byteLength) {
+            reserve(where, entryBytes);
+            view = scratchView!;
+          }
+          writeIndex(view, where, eid, wide);
+          writeElement(view, where + eidBytes, value, id);
+          where += entryBytes;
+          count++;
+        }
+      } else {
+        const length: number = prop.length ? prop[0].length : 0;
+        for (let i = pending || !length ? 0 : Math.floor(skipZeros(flat, limit * length) / length); i < idCount; i++) {
+          const eid = ids ? ids[i] : i;
+          if (ids && !isValid(eid)) continue;
+          const start = eid * length;
+          let changed = 0;
+          for (let j = start; j < start + length; j++) {
+            if (force || !Object.is(shadow ? elementAt(shadow, j, id) : 0, elementAt(flat, j, id))) changed++;
+          }
+          if (!changed) continue;
+          reserve(where, eidBytes);
+          writeIndex(scratchView!, where, eid, wide);
+          where = writeVarint(where + eidBytes, changed);
+          reserve(where, changed * (indexBytes + elemBytes));
+          const view = scratchView!;
+          // All elements in order, or (index, value) pairs.
+          const whole = changed === length;
+          for (let j = 0; j < length; j++) {
+            const value = elementAt(flat, start + j, id);
+            if (!whole) {
+              if (Object.is(shadow ? elementAt(shadow, start + j, id) : 0, value)) continue;
+              indexIO!.write(view, where, j);
+              where += indexBytes;
+            }
+            if (shadow) shadow[start + j] = value;
+            writeElement(view, where, value, id);
+            where += elemBytes;
+          }
+          count++;
+        }
+      }
+    }
+
+    if (count) {
+      scratchView!.setUint16(columnWhere, pid);
+      patchCount(columnWhere + 2, count);
+      columnCount++;
+    } else where = columnWhere;
+  }
+  scratchView!.setUint16(columnCountWhere, columnCount);
+  scratchView!.setUint32(shapesWhere, table.used.length ? where : 0);
+
+  return table.used.length ? writeShapes(where, table) : where;
 };
 
 /****************************************************
@@ -691,66 +896,181 @@ const serializeEntities = (world: World, where: number, deltaState?: DeltaState,
  *
  ****************************************************/
 
-const isSerializableKey = (key: string) => !(key.startsWith("_") || key === "id" || key === "store" || key === "type");
-
-const serializeComponent = <T>(entityId: number, component: WorldComponent, keys: string[]) => {
-  const data: any = {};
-  const store = component.store;
-  const booleanKeys = component.booleanKeys;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    let value = store[key][entityId];
-    if (value !== undefined) {
-      if (value !== null && typeof value === "object") value = fastClone(value);
-      if (booleanKeys?.has(key)) value = !!value;
-      data[key] = value;
-    }
-  }
-  return data as T;
-};
-
 type JSONComponentEntry = {
-  component: WorldComponent;
+  type: string;
   masks: Uint32Array;
   bitflag: number;
   keys: string[];
+  columns: any[];
+  isFixed: boolean[];
+  isBoolean: boolean[];
+  values: any[];
+  build: ((values: any[]) => any) | null;
+};
+
+/** An object literal takes one allocation, adding keys to an empty object several. */
+const compileBuild = (keys: string[]): JSONComponentEntry["build"] => {
+  if (keys.length === 0 || keys.includes("__proto__")) return null;
+  try {
+    return new Function("v", `return {${keys.map((key, i) => `${JSON.stringify(key)}:v[${i}]`).join()}};`) as any;
+  } catch {
+    return null;
+  }
+};
+
+const serializeComponent = (entityId: number, entry: JSONComponentEntry, memo: CloneMemo) => {
+  const { keys, columns, isFixed, isBoolean, values, build } = entry;
+  if (build !== null) {
+    let isComplete = true;
+    for (let i = 0; i < keys.length; i++) {
+      let value = columns[i][entityId];
+      if (value === undefined) isComplete = false;
+      else {
+        if (value !== null && typeof value === "object") value = isFixed[i] ? value.slice() : cloneShared(value, memo);
+        if (isBoolean[i]) value = !!value;
+      }
+      values[i] = value;
+    }
+    if (isComplete) return build(values);
+    const data: any = {};
+    for (let i = 0; i < keys.length; i++) if (values[i] !== undefined) data[keys[i]] = values[i];
+    return data;
+  }
+  const data: any = {};
+  for (let i = 0; i < keys.length; i++) {
+    let value = columns[i][entityId];
+    if (value === undefined) continue;
+    if (value !== null && typeof value === "object") value = isFixed[i] ? value.slice() : cloneShared(value, memo);
+    data[keys[i]] = isBoolean[i] ? !!value : value;
+  }
+  return data;
 };
 
 const jsonComponentEntries = (world: World): JSONComponentEntry[] => {
   const entries: JSONComponentEntry[] = [];
   world.componentMap.forEach((component) => {
+    const store = component.store as any;
+    const keys = Object.keys(store);
     entries.push({
-      component,
+      type: component.type,
       masks: world["entityMasks"][component.generationId],
       bitflag: component.bitflag,
-      keys: Object.keys(component.store).filter(isSerializableKey),
+      keys,
+      columns: keys.map((key) => store[key]),
+      isFixed: keys.map((key) => !!store[key][$parentArray]),
+      isBoolean: keys.map((key) => !!component.booleanKeys?.has(key)),
+      values: new Array(keys.length),
+      build: compileBuild(keys),
     });
   });
   return entries;
 };
 
-const serializeEntityWith = (entityId: number, entries: JSONComponentEntry[]) => {
+const serializeEntityWith = (entityId: number, entries: JSONComponentEntry[], memo: CloneMemo): SerializedEntity => {
   const components: Record<string, any> = {};
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if ((entry.masks[entityId] & entry.bitflag) === entry.bitflag) {
-      components[entry.component.type] = serializeComponent(entityId, entry.component, entry.keys);
+      components[entry.type] = serializeComponent(entityId, entry, memo);
     }
   }
-  return { entityId, components } as {
-    entityId: number;
-    components: {
-      [key: string]: Schema;
-    };
+  return { entityId, components };
+};
+
+const serializeToJSON = (world: World, memo: CloneMemo) => {
+  const entries = jsonComponentEntries(world);
+  const dense = world.entitySparseSet.dense;
+  const out = new Array<SerializedEntity>(dense.length);
+  for (let i = 0; i < dense.length; i++) out[i] = serializeEntityWith(dense[i], entries, memo);
+  return out;
+};
+
+/**
+ * State `entities` cannot express: values left behind by removed components, and `undefined` values whose
+ * key has a default.
+ */
+const serializeLeftovers = (world: World, memo: CloneMemo): Pick<SerializedWorld, "residual" | "unset"> => {
+  const residual = new Map<number, SerializedEntity>();
+  const unset: [number, string, string][] = [];
+  const { entityCursor, entitySparseSet } = world;
+  const alive = new Uint8Array(entityCursor);
+  for (let eid = 0; eid < entityCursor; eid++) alive[eid] = entitySparseSet.has(eid) ? 1 : 0;
+  const columns = getSerialPlan(world);
+  for (let i = 0; i < columns.length; i++) {
+    const { prop, kind, component, componentType } = columns[i];
+    if (kind === 0) continue;
+    const masks = world.entityMasks[component.generationId];
+    const { bitflag, store } = component;
+    const key = Object.keys(store).find((k) => store[k] === prop)!;
+    const hasDefault = kind === 3 && component.schema.schema.properties[key]?.default !== undefined;
+    const flat = kind === 1 ? prop[$parentArray] : null;
+    const length = kind === 1 && prop.length ? prop[0].length : 0;
+    for (let eid = 0; eid < entityCursor; eid++) {
+      if (alive[eid] === 1 && (masks[eid] & bitflag) === bitflag) {
+        if (hasDefault && prop[eid] === undefined) unset.push([eid, componentType, key]);
+        continue;
+      }
+      if (kind === 1) {
+        let at = eid * length;
+        const end = at + length;
+        while (at < end && Object.is(flat[at], 0)) at++;
+        if (at === end) continue;
+      }
+      const value = prop[eid];
+      if (kind === 3) {
+        if (value === undefined) continue;
+      } else if (kind === 2) {
+        if (Object.is(value, 0)) continue;
+      }
+      let entity = residual.get(eid);
+      if (!entity) residual.set(eid, (entity = { entityId: eid, components: {} }));
+      const data: any = (entity.components[componentType] ??= {} as any);
+      data[key] = kind === 3 ? cloneShared(value, memo) : fastClone(value);
+    }
+  }
+  return {
+    ...(residual.size ? { residual: Array.from(residual.values()).sort((a, b) => a.entityId - b.entityId) } : {}),
+    ...(unset.length ? { unset } : {}),
   };
 };
 
-const serializeToJSON = (world: World) => {
-  const entries = jsonComponentEntries(world);
-  const dense = world.entitySparseSet.dense;
-  const out = new Array(dense.length);
-  for (let i = 0; i < dense.length; i++) out[i] = serializeEntityWith(dense[i], entries);
-  return out;
+/** Paths to every object that is held more than once, since JSON text cannot express it. */
+const findSharedPaths = (entities: SerializedEntity[]): SharedPath[][] => {
+  const first = new Map<object, SharedPath | null>();
+  const groups = new Map<object, SharedPath[]>();
+  const visit = (value: any, path: SharedPath | null) => {
+    if (!isObject(value)) return;
+    const known = first.get(value);
+    if (known !== undefined && path === null) return;
+    if (known) {
+      const group = groups.get(value);
+      if (group) group.push(path!);
+      else groups.set(value, [known, path!]);
+      return;
+    }
+    first.set(value, path);
+    if (ArrayBuffer.isView(value)) return;
+    if (value instanceof Map) {
+      value.forEach((v, k) => {
+        visit(k, null);
+        visit(v, null);
+      });
+    } else if (value instanceof Set) value.forEach((v) => visit(v, null));
+    else {
+      const inner = typeof (value as any).toJSON === "function" ? null : path;
+      const isArray = Array.isArray(value);
+      Object.keys(value).forEach((key) => {
+        visit((value as any)[key], inner && ([...inner, isArray ? Number(key) : key] as SharedPath));
+      });
+    }
+  };
+  entities.forEach(({ entityId, components }) => {
+    Object.keys(components).forEach((type) => {
+      const data: any = components[type];
+      Object.keys(data).forEach((key) => visit(data[key], [entityId, type, key]));
+    });
+  });
+  return Array.from(groups.values());
 };
 
 // Derived sparse index: index of each member id, -1 for non-member slots (format compatibility only).
@@ -771,8 +1091,11 @@ const sparseToArray = (set: ReturnType<typeof SparseSet>) => {
 };
 
 const serializeSparseSet = (set: ReturnType<typeof SparseSet>) => {
+  const { length } = set.dense;
+  const dense = new Array<number>(length);
+  for (let i = 0; i < length; i++) dense[i] = set.dense[i] ?? -1;
   return {
-    dense: [...set.dense].map((d) => d ?? -1),
+    dense,
     sparse: sparseToArray(set),
   };
 };
@@ -815,13 +1138,6 @@ const serializeSparseSetToBuffer = (set: ReturnType<typeof SparseSet>, where: nu
     }
   }
   return where;
-};
-
-const serializeString = (str: string, where: number) => {
-  reserve(where, 2 + str.length);
-  scratchView!.setUint16(where, str.length);
-  where += 2;
-  return writeLatin1(scratchBytes!, where, str);
 };
 
 const serializeNumberObject = (obj: Record<number, number>, where: number) => {
@@ -876,75 +1192,119 @@ const serializeUintArray = (arr: number[], where: number, wide: boolean) => {
 const serializeQueryToBuffer = (query: Query, where: number, wide: boolean) => {
   where = serializeSparseSetToBuffer(query, where, wide);
   where = serializeSparseSetToBuffer(query.toRemove, where, wide);
-  where = serializeString(query.queryKey, where);
+  where = writeText(where, query.queryKey);
   where = serializeNumberObject(query.masks, where);
   where = serializeNumberArray(query.generations, where);
 
   return where;
 };
 
-// Reusable scratch buffer: allocated once (and grown on demand) instead of a fresh
-// `maxBytes` allocation per call. The returned buffer is always a trimmed copy.
-const SCRATCH_START = 1 << 18;
-let scratchBuffer: ArrayBuffer | null = null;
-let scratchView: DataView | null = null;
-let scratchBytes: Uint8Array | null = null;
-
-const setScratch = (buffer: ArrayBuffer) => {
-  scratchBuffer = buffer;
-  scratchView = new DataView(buffer);
-  scratchBytes = new Uint8Array(buffer);
+/** The world's id lists, in the order of `DeltaShadows.lists`. */
+const listsOf = (world: World): number[][] => {
+  const lists = [world.entitySparseSet.dense, world.removed];
+  world.queryMap.forEach((query) => lists.push(query.dense, query.toRemove.dense));
+  return lists;
 };
 
-/** Makes sure the scratch buffer holds at least `bytes` bytes (its first use, or a larger `maxBytes`). */
-const getScratch = (bytes: number) => {
-  // Every writer reserves its room, so the buffer starts small and grows to what worlds need; a
-  // `maxBytes`-sized buffer up front held 20 MB in every realm that ever serialized.
-  if (!scratchBuffer) setScratch(new ArrayBuffer(Math.min(bytes, SCRATCH_START)));
+/** Brings `layout` up to date and returns whether it already was. */
+const isSameLayout = (world: World, layout: (string | number)[]): boolean => {
+  let same = true;
+  let at = 0;
+  const put = (value: string | number) => {
+    if (layout[at] !== value) {
+      layout[at] = value;
+      same = false;
+    }
+    at++;
+  };
+  put(world.componentMap.size);
+  world.componentMap.forEach((c, schema) => {
+    put(schema.type);
+    put(c.generationId);
+    put(c.bitflag);
+  });
+  world.queryMap.forEach((q, name) => {
+    put(name);
+    put(q.queryKey);
+    for (const generation in q.masks) {
+      put(generation);
+      put(q.masks[generation]);
+    }
+    put(q.generations.length);
+    for (let i = 0; i < q.generations.length; i++) put(q.generations[i]);
+  });
+  if (layout.length !== at) {
+    layout.length = at;
+    same = false;
+  }
+  return same;
 };
 
 /**
- * Makes room for `n` more bytes at `where`, growing the scratch buffer (at least doubling it) and
- * keeping the `where` bytes already written. `maxBytes` is only the starting size, so large worlds
- * never fail for lack of space. Writers re-read scratchView/scratchBytes after calling this.
+ * Writes what changed in `list` and updates `sent`: 0 when nothing did, else the length + 1 and runs of
+ * (count, ids skipped, ids + 1), ended by a count of 0.
  */
-const reserve = (where: number, n: number) => {
-  const need = where + n;
-  const buffer = scratchBuffer!;
-  if (need <= buffer.byteLength) return;
-  let size = Math.max(buffer.byteLength * 2, 1024);
-  while (size < need) size *= 2;
-  const next = new ArrayBuffer(size);
-  new Uint8Array(next).set(new Uint8Array(buffer, 0, where));
-  setScratch(next);
+const serializeListPatch = (list: number[], sent: number[], where: number) => {
+  const { length } = list;
+  const common = Math.min(length, sent.length);
+  const differs = (i: number) => i >= common || sent[i] !== (list[i] ?? -1);
+  let done = -1;
+  for (let i = 0; i < length; i++) {
+    while (i < common && sent[i] === list[i]) i++;
+    if (i === length) break;
+    if (!differs(i)) continue;
+    let end = i + 1;
+    // Short gaps cost less than a new run.
+    for (let j = end; j < length && j - end <= 2; j++) if (differs(j)) end = j + 1;
+    if (done < 0) {
+      where = writeVarint(where, length + 1);
+      done = 0;
+    }
+    where = writeVarint(where, end - i);
+    where = writeVarint(where, i - done);
+    reserve(where, (end - i) * 5);
+    const bytes = scratchBytes!;
+    for (; i < end; i++) {
+      const id = list[i] ?? -1;
+      sent[i] = id;
+      let rest = id + 1;
+      while (rest > 127) {
+        bytes[where++] = (rest & 127) | 128;
+        rest >>>= 7;
+      }
+      bytes[where++] = rest;
+    }
+    done = end;
+  }
+  if (done < 0) {
+    if (length === sent.length) return writeVarint(where, 0);
+    where = writeVarint(where, length + 1);
+  }
+  sent.length = length;
+  return writeVarint(where, 0);
 };
 
-/** Serializes into the shared scratch buffer and returns the number of bytes written. */
-const serializeWorldToScratch = (world: World, maxBytes = 20000000, deltaState?: DeltaState, mode: number = 0) => {
-  getScratch(maxBytes);
-  // Ids are below `size` and the cursor is at most `size`, so 16 bits suffice (with 0xffff left free
-  // as the missing-slot marker) while size fits in 16 bits.
-  const wide = world.size > 0xffff || world.entityCursor > 0xffff;
+const serializeListPatches = (world: World, where: number, sent: number[][]) => {
+  where = writeVarint(where, world.entityCursor);
+  where = writeVarint(where, world.size);
+  reserve(where, 8);
+  scratchView!.setUint32(where, world.bitflag);
+  scratchView!.setUint32(where + 4, world.frame);
+  where += 8;
+  const lists = listsOf(world);
+  for (let i = 0; i < lists.length; i++) where = serializeListPatch(lists[i], sent[i], where);
+  world.queryMap.forEach((query) => {
+    where = writeVarint(where, world.dirtyQueries.has(query) ? 1 : 0);
+  });
+  return where;
+};
 
-  let where = 0;
-
-  reserve(where, 4);
-  scratchView!.setUint16(where, SERIALIZER_VERSION);
-  where += 2;
-
-  // mode byte: 0 = full, 1 = delta
-  scratchView!.setUint8(where, mode);
-  where += 1;
-
-  // index width byte: 2 or 4
-  scratchView!.setUint8(where, wide ? 4 : 2);
-  where += 1;
-
+const serializeListsAndLayout = (world: World, where: number, wide: boolean) => {
   where = serializeSparseSetToBuffer(world.entitySparseSet, where, wide);
   where = serializeUintArray(world.removed, where, wide);
 
   reserve(where, 2 * 4 + 4 + 4 + 2);
-  let view = scratchView!;
+  const view = scratchView!;
   if (wide) {
     view.setUint32(where, world.entityCursor);
     view.setUint32(where + 4, world.size);
@@ -964,7 +1324,7 @@ const serializeWorldToScratch = (world: World, maxBytes = 20000000, deltaState?:
 
   world.componentMap.forEach((value, key) => {
     const component = key as typeof Schema;
-    where = serializeString(component.type, where);
+    where = writeText(where, component.type);
     reserve(where, 8);
     scratchView!.setUint32(where, value.generationId);
     where += 4;
@@ -978,31 +1338,69 @@ const serializeWorldToScratch = (world: World, maxBytes = 20000000, deltaState?:
   where += 2;
   for (let i = 0; i < queryMap.length; i++) {
     const [key, value] = queryMap[i];
-    where = serializeString(key, where);
+    where = writeText(where, key);
     where = serializeQueryToBuffer(value, where, wide);
   }
 
+  const dirtyQueries = queryMap.filter(([, query]) => world.dirtyQueries.has(query));
   reserve(where, 2);
-  view = scratchView!;
-  view.setUint16(where, world.dirtyQueries.size);
+  scratchView!.setUint16(where, dirtyQueries.length);
   where += 2;
+  for (let i = 0; i < dirtyQueries.length; i++) where = writeText(where, dirtyQueries[i][0]);
 
-  for (let i = 0; i < queryMap.length; i++) {
-    const [key, value] = queryMap[i];
-    if (world.dirtyQueries.has(value)) {
-      where = serializeString(key, where);
+  return where;
+};
+
+/** Serializes into the shared scratch buffer and returns the number of bytes written. */
+const serializeWorldToScratch = (
+  world: World,
+  maxBytes = 20000000,
+  shadows: DeltaShadows | null = null,
+  pending: DeltaConsumer | null = null,
+  failed = false,
+  sequence = 0,
+) => {
+  getScratch(maxBytes);
+  let patches = false;
+  if (!pending) resendDeltaConsumers(world);
+  else {
+    const same = isSameLayout(world, shadows!.layout);
+    patches = same && !failed && !pending.resend && shadows!.lists !== null;
+    if (!patches) {
+      shadows!.lists = listsOf(world).map((list) => Array.from(list, (id) => id ?? -1));
     }
   }
+  // Ids are below `size` and the cursor is at most `size`, so 16 bits suffice (with 0xffff left free
+  // as the missing-slot marker) while size fits in 16 bits.
+  // Deltas can also reach ids above `size` after a smaller world was loaded.
+  const wide =
+    world.size > 0xffff || world.entityCursor > 0xffff || (pending !== null && (world as any)[$capacity] > 0xffff);
 
-  where = serializeEntities(world, where, deltaState, mode);
+  let where = 0;
+
+  reserve(where, 4);
+  scratchView!.setUint16(where, SERIALIZER_VERSION);
+  where += 2;
+
+  // mode byte: 0 = full, 1 = delta, 2 = delta that patches the lists of the one before
+  scratchView!.setUint8(where, patches ? 2 : pending ? 1 : 0);
+  where += 1;
+
+  // index width byte: 2 or 4
+  scratchView!.setUint8(where, wide ? 4 : 2);
+  where += 1;
+
+  if (pending) where = writeVarint(where, sequence);
+  where = patches ? serializeListPatches(world, where, shadows!.lists!) : serializeListsAndLayout(world, where, wide);
+  where = serializeEntities(world, where, wide, shadows, pending, failed);
 
   return where;
 };
 
 const scratchBytesView = (length: number) => new Uint8Array(scratchBuffer as ArrayBuffer, 0, length);
 
-const serializeWorldToBuffer = (world: World, maxBytes = 20000000, deltaState?: DeltaState, mode: number = 0) => {
-  const length = serializeWorldToScratch(world, maxBytes, deltaState, mode);
+const serializeWorldToBuffer = (world: World) => {
+  const length = serializeWorldToScratch(world);
   return (scratchBuffer as ArrayBuffer).slice(0, length);
 };
 
@@ -1012,14 +1410,26 @@ const serializeWorldToBuffer = (world: World, maxBytes = 20000000, deltaState?: 
  * (send it, hash it, copy it) or use `serializeWorld(SerialMode.BINARY, world)` instead.
  */
 export const serializeWorldView = (world: World, maxBytes = 20000000): Uint8Array => {
+  assertNotPage(world);
   return scratchBytesView(serializeWorldToScratch(world, maxBytes));
+};
+
+/** Query names in order, only when `queryMap` cannot keep it (number-like keys come first in objects). */
+const serializeQueryOrder = (world: World): Pick<SerializedWorld, "queryOrder"> => {
+  const names = Array.from(world.queryMap.keys());
+  return names.some((name) => String(Number(name)) === name) ? { queryOrder: names } : {};
 };
 
 export function serializeWorld(serializationType: SerialMode.BINARY, world: World): ArrayBuffer;
 export function serializeWorld(serializationType: SerialMode.JSON, world: World): SerializedWorld;
 export function serializeWorld(serializationType: SerialMode.BASE64, world: World): string;
 export function serializeWorld(serializationType: SerialMode, world: World): SerializedWorld | ArrayBuffer | string {
+  assertNotPage(world);
   if (serializationType === SerialMode.JSON) {
+    resendDeltaConsumers(world);
+    const memo = createCloneMemo();
+    const entities = serializeToJSON(world, memo);
+    const leftovers = serializeLeftovers(world, memo);
     const serializedWorld: SerializedWorld = {
       frame: world.frame,
       entitySparseSet: {
@@ -1027,7 +1437,9 @@ export function serializeWorld(serializationType: SerialMode, world: World): Ser
         sparse: sparseToArray(world["entitySparseSet"]),
       },
       removed: [...world["removed"]],
-      entities: serializeToJSON(world),
+      entities,
+      ...leftovers,
+      ...(memo.hit ? { shared: findSharedPaths(entities.concat(leftovers.residual ?? [])) } : {}),
       entityCursor: world.entityCursor,
       size: world.size,
       bitflag: world.bitflag,
@@ -1050,6 +1462,7 @@ export function serializeWorld(serializationType: SerialMode, world: World): Ser
           {} as Record<string, SerializedQuery>,
         ),
       },
+      ...serializeQueryOrder(world),
       dirtyQueries: Array.from(world.queryMap.entries())
         .map(([key, value]) => {
           return world.dirtyQueries.has(value) ? key : null;
@@ -1062,49 +1475,47 @@ export function serializeWorld(serializationType: SerialMode, world: World): Ser
     return serializeWorldToBuffer(world);
   } else {
     // Encode straight from the scratch view; no intermediate ArrayBuffer copy.
-    return Base64.fromUint8Array(serializeWorldView(world));
+    const bytes: any = serializeWorldView(world);
+    return bytes.toBase64 ? bytes.toBase64() : Base64.fromUint8Array(bytes);
   }
 }
 
+/**
+ * The first payload is the full world (deserializeWorld), later ones are deltas (applyDelta), which must
+ * all be applied in order. A world can have several serializers.
+ */
 export const createDeltaSerializer = (world: World) => {
-  let initialized = false;
-  const changedProps = new Map<any, DeltaShadow>();
-  const storeEntityCache = new Map<any, Uint8Array>();
-
-  const initShadows = () => {
-    activateDeltaDirtyTracking(world);
-    clearDeltaDirtyTracking(world);
-    changedProps.clear();
-    storeEntityCache.clear();
-    world.componentMap.forEach((c) => {
-      const flattened = c.store[$storeFlattened];
-      for (let i = 0; i < flattened.length; i++) {
-        const prop = flattened[i];
-        if (Array.isArray(prop) && (prop as any)[$parentArray]) {
-          const sym = Symbol("deltaShadow");
-          createShadow(prop as unknown as Store, sym);
-          changedProps.set(prop, { kind: "subarray", symbol: sym });
-        } else if (ArrayBuffer.isView(prop)) {
-          const sym = Symbol("deltaShadow");
-          createShadow(prop as unknown as Store, sym);
-          changedProps.set(prop, { kind: "typed", symbol: sym });
-        } else {
-          changedProps.set(prop, { kind: "faux", values: new Map<number, any>() });
-        }
-      }
-    });
-    initialized = true;
-  };
+  assertNotPage(world);
+  let shadows: DeltaShadows | null = null;
+  let consumer: DeltaConsumer | null = null;
+  // Set when serializing threw: the shadows may be ahead, so the next delta does not compare with them.
+  let failed = false;
+  // Number of the last delta, which replicas use to notice a skipped one. Never starts over.
+  let sequence = 0;
 
   const serializeToScratch = (maxBytes: number): number => {
-    if (!initialized) {
-      initShadows();
-      // First call: full serialization (mode 0) but with shadows active so they get synced
-      return serializeWorldToScratch(world, maxBytes, { changedProps, storeEntityCache }, 0);
+    if (!shadows || !consumer) {
+      shadows = createShadows();
+      // Already in the full payload, but the world's other serializers still need them.
+      consumeDeltaDirtyTracking(world);
+      consumer = addDeltaConsumer(world);
+      try {
+        const length = serializeWorldToScratch(world, maxBytes, shadows, null);
+        consumer.resend = false;
+        return length;
+      } catch (e) {
+        reset();
+        throw e;
+      }
     }
-    const dirtyProps = consumeDeltaDirtyTracking(world);
-    // Subsequent calls: delta serialization (mode 1)
-    return serializeWorldToScratch(world, maxBytes, { changedProps, storeEntityCache, dirtyProps }, 1);
+    consumeDeltaDirtyTracking(world);
+    const retry = failed;
+    failed = true;
+    const length = serializeWorldToScratch(world, maxBytes, shadows, consumer, retry, sequence + 1);
+    failed = false;
+    sequence++;
+    clearConsumer(consumer);
+    return length;
   };
 
   const serialize = (maxBytes = 20000000): ArrayBuffer => {
@@ -1118,8 +1529,10 @@ export const createDeltaSerializer = (world: World) => {
   };
 
   const reset = () => {
-    initialized = false;
-    clearDeltaDirtyTracking(world);
+    if (consumer) removeDeltaConsumer(world, consumer);
+    consumer = null;
+    shadows = null;
+    failed = false;
   };
 
   return { serialize, serializeView, reset };
