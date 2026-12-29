@@ -1,0 +1,28 @@
+[
+  {"op":"registerComponent","name":"Sample","fields":{
+    "2":"string","x":{"type":"float32","required":true},"hp":{"type":"int16","default":20},"active":"boolean",
+    "rank":"uint8","label":"string","n":{"type":"number","default":-2},"w":"float64"
+  }},
+  {"op":"registerSystem","name":"Observe","components":["Sample"],"onInit":[{"op":"increment","component":"Sample","field":"hp","value":1}]},
+  {"op":"createWorld","size":2},
+  {"op":"createDeltaSerializer","as":"stream"},
+  {"op":"generateDelta","serializer":"stream","as":"initial"},
+  {"op":"deserializeWorld","world":"peer","from":"initial"},
+  {"op":"addEntity","as":"a"},
+  {"op":"addEntity","as":"b"},
+  {"op":"addComponent","component":"Sample","entity":"a","data":{"w":1,"2":"idx","label":"β","active":true,"rank":-11.75,"n":{"$":"-0"},"hp":65535,"x":0.3333333333333333}},
+  {"op":"addComponent","component":"Sample","entity":"b","data":{"w":1,"2":"idx","label":"β","active":true,"rank":10,"n":0,"other":8,"x":1}},
+  {"op":"addComponent","component":"Sample","entity":"b","data":{"w":1,"2":"idx","label":"β","active":2,"rank":10,"n":0,"hp":8,"x":1}},
+  {"op":"addComponent","component":"Sample","entity":"b","data":{"w":1,"2":"idx","label":"β","active":true,"rank":10,"n":0,"hp":{"$":"undefined"},"x":1}},
+  {"op":"generateDelta","serializer":"stream","as":"joined"},
+  {"op":"applyDelta","world":"peer","from":"joined"},
+  {"op":"removeComponent","component":"Sample","entity":"a"},
+  {"op":"addComponent","component":"Sample","entity":"a","reset":false,"data":{"2":"different","rank":256.5,"x":340282350000000000000000000000000000000,"w":-1,"hp":32768,"active":false,"n":2.5,"label":"reused"}},
+  {"op":"stepWorld"},
+  {"op":"generateDelta","serializer":"stream","view":true,"as":"changed"},
+  {"op":"applyDelta","world":"peer","from":"changed"},
+  {"op":"serializeWorld","mode":"binary","as":"final"},
+  {"op":"serializeWorld","world":"peer","mode":"binary","as":"replica","sameAs":"final"},
+  {"op":"deserializeWorld","from":"final","world":"loaded"},
+  {"op":"serializeWorld","world":"loaded","mode":"view","as":"restored","sameAs":"final"}
+]
