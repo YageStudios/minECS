@@ -59,7 +59,7 @@ export function runner() {
     return payload.mode === "json" ? { mode: "json", data: encode(payload.data) } : payload;
   };
 
-  function execute(op: Record<string, any>) {
+  function execute(op: Record<string, any>, capture: { input?: unknown }) {
     const key = op.world ?? "main";
     switch (op.op) {
       case "registerComponent":
@@ -120,9 +120,17 @@ export function runner() {
         return isComponentRegistered(w, component(op.component));
       case "hasComponent":
         return hasComponent(w, component(op.component), id(op.entity));
-      case "addComponent":
-        addComponent(w, component(op.component), id(op.entity), decode(op.data), op.reset);
+      case "addComponent": {
+        const schema = component(op.component);
+        const eid = id(op.entity);
+        const data = decode(op.data);
+        try {
+          addComponent(w, schema, eid, data, op.reset);
+        } finally {
+          if (op.captureInput) capture.input = encode(data);
+        }
         break;
+      }
       case "removeComponent":
         removeComponent(w, component(op.component), id(op.entity));
         break;
@@ -237,13 +245,15 @@ export function runner() {
 
   return (op: Record<string, any>) => {
     let outcome: { result: unknown } | { error: string };
+    const capture = {};
     try {
-      outcome = { result: execute(op) };
+      outcome = { result: execute(op, capture) };
     } catch (err: any) {
       outcome = { error: err?.error?.message ?? err?.message ?? String(err) };
     }
     return {
       ...outcome,
+      ...capture,
       events: events.splice(0),
       worlds: Object.fromEntries([...worlds].map(([key, world]) => [key, observe(world)])),
     };

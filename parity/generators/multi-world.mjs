@@ -1,4 +1,4 @@
-import { random } from "./operations.mjs";
+import { checkedTrace, random } from "./operations.mjs";
 
 // Two lockstep worlds and a third that joins by snapshot and follows a delta stream.
 export function multiWorld(seed, steps) {
@@ -148,5 +148,5 @@ export function multiWorld(seed, steps) {
     { op: "serializeWorld", world: "client", as: "independent", sameAs: "final" },
     { op: "serializeWorld", world: "replica", as: "relayed", sameAs: "final" },
   );
-  return ops;
+  return checkedTrace(ops);
 }

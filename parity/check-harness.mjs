@@ -116,6 +116,7 @@ test("every lockstep action checks two delta streams and both restored snapshots
     const observation = run(op);
     const { result, error, worlds } = observation;
     assert.equal(checkObservation(op, observation), undefined);
+    if (op.op === "addComponent") assert.ok(Object.hasOwn(observation, "input"));
     if (op.op === "addComponent" && op.component === "Packed" && op.data.x === undefined) {
       assert.equal(error, "Invalid schema for component Packed on entity 1");
       invalid++;

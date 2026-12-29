@@ -99,6 +99,7 @@ pub fn apply(
     op: &Json,
     aliases: &mut HashMap<String, u32>,
     constructors: &mut generated::Constructors,
+    capture: &mut Option<Json>,
 ) -> Result<Json> {
     let action = string(op, "op")?;
     match action {
@@ -192,11 +193,15 @@ pub fn apply(
                 "addComponent" => {
                     let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
                     let reset = op["reset"] != false;
-                    if op["generated"] == true {
-                        constructors.add(world, cid, eid, &data, reset)?;
+                    let outcome = if op["generated"] == true {
+                        constructors.add(world, cid, eid, &data, reset)
                     } else {
-                        world.add_component(cid, eid, &data, reset)?;
+                        world.add_component(cid, eid, &data, reset)
+                    };
+                    if op["captureInput"] == true {
+                        *capture = Some(Encoder::default().encode(&data));
                     }
+                    outcome?;
                 }
                 "removeComponent" => world.remove_component(cid, eid)?,
                 "disableComponent" => world.disable_component(cid, eid)?,

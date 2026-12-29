@@ -8,6 +8,16 @@ export function random(seed) {
   };
 }
 
+// Fail on unexpected errors even if both runtimes agree. A stale packet
+// after a failed send could otherwise satisfy a later checkpoint.
+export function checkedTrace(operations) {
+  return operations.map((op) => ({
+    expectError: null,
+    ...(op.op === "addComponent" && { captureInput: true }),
+    ...op,
+  }));
+}
+
 function setup(size) {
   return [
     { op: "registerComponent", name: "Position", fields: { x: "number", y: "number" } },
@@ -131,7 +141,7 @@ export function randomized(seed, steps) {
     { op: "applyDelta", from: "patch", world: "peer" },
     { op: "snapshot", world: "peer" },
   );
-  return ops;
+  return checkedTrace(ops);
 }
 
 export function simulation(seed, frames) {
@@ -164,5 +174,5 @@ export function simulation(seed, frames) {
     { op: "serializeWorld", as: "final" },
     { op: "serializeWorld", world: "peer", as: "replica", sameAs: "final" },
   );
-  return ops;
+  return checkedTrace(ops);
 }

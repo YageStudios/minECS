@@ -1,4 +1,4 @@
-import { random } from "./operations.mjs";
+import { checkedTrace, random } from "./operations.mjs";
 
 // A full snapshot changes delta tracking. Keep a third game for snapshots
 // so the other two streams can produce ordinary incremental list patches.
@@ -98,7 +98,5 @@ export function lockstep(seed, frames) {
     }
     play({ op: tick % 23 === 0 ? "stepWorldTiming" : "stepWorld" });
   }
-  // An unexpected failure in both languages could otherwise leave the last
-  // successful packet in a slot and silently test the wrong checkpoint.
-  return ops.map((op) => ({ expectError: null, ...op }));
+  return checkedTrace(ops);
 }

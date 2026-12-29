@@ -49,7 +49,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn execute(&mut self, op: &Json) -> Result<Json> {
+    fn execute(&mut self, op: &Json, capture: &mut Option<Json>) -> Result<Json> {
         let action = string(op, "op")?;
         let key = op["world"].as_str().unwrap_or("main");
         let owner = if action == "generateDelta" {
@@ -133,17 +133,27 @@ impl Runner {
             }
             _ => {
                 let world = &mut self.worlds[target.ok_or("unknown world")?].1;
-                return operations::apply(world, op, &mut self.aliases, &mut self.constructors);
+                return operations::apply(
+                    world,
+                    op,
+                    &mut self.aliases,
+                    &mut self.constructors,
+                    capture,
+                );
             }
         }
         Ok(Json::Null)
     }
 
     fn next(&mut self, op: &Json) -> Result<Json> {
-        let mut output = match self.execute(op) {
+        let mut capture = None;
+        let mut output = match self.execute(op, &mut capture) {
             Ok(value) => json!({"result":value}),
             Err(message) => json!({"error":message}),
         };
+        if let Some(input) = capture {
+            output["input"] = input;
+        }
         output["events"] = Json::Array(self.events.take());
         let mut worlds = Map::new();
         for (key, world) in &self.worlds {

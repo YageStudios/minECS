@@ -1,0 +1,37 @@
+[
+  {"op":"registerComponent","name":"Plan","fields":{
+    "s":{"type":"string","default":"hello"},
+    "x":{"type":"number","required":true},
+    "y":{"type":"int8","default":511},
+    "active":{"type":"boolean","default":true}
+  }},
+  {"op":"registerComponent","name":"Group","fields":{
+    "items":[{"nested":{"id":{"type":"number","required":true},"tag":{"type":"string","default":"item"}}}],
+    "table":{"set":{"nested":{"name":{"type":"string","required":true},"n":{"type":"int8","default":1}}}},
+    "shared":{"nested":{"id":{"type":"number","required":true},"n":{"type":"float32","default":5}}},
+    "after":{"type":"string","default":"after"}
+  }},
+  {"op":"registerComponent","name":"Copy","fields":{"v":["uint16",2],"meta":{"nested":{"name":{"type":"string","default":"inner"}}},"z":{"type":"number","default":5}}},
+  {"op":"createWorld","size":3},
+  {"op":"addEntity","as":"a"},
+  {"op":"addEntity","as":"b"},
+  {"op":"addEntity","as":"c"},
+  {"op":"createDeltaSerializer","as":"stream"},
+  {"op":"generateDelta","serializer":"stream","as":"initial"},
+  {"op":"deserializeWorld","world":"peer","from":"initial"},
+  {"op":"addComponent","component":"Plan","entity":"a","captureInput":true,"data":{"extra":1,"active":{"$":"undefined"}}},
+  {"op":"addComponent","component":"Plan","entity":"a","captureInput":true,"data":{"x":{"$":"-0"}}},
+  {"op":"addComponent","component":"Plan","entity":"a","captureInput":true,"data":{"extra":"duplicate"}},
+  {"op":"addComponent","component":"Plan","entity":"b","captureInput":true,"data":{"active":{"$":"undefined"},"x":1,"s":"new"}},
+  {"op":"addComponent","component":"Plan","entity":"c","captureInput":true,"data":{"s":"ok","active":false,"x":{"$":"inf"},"y":257}},
+  {"op":"addComponent","component":"Group","entity":"a","captureInput":true,"data":{"items":[{"id":"bad"},{"id":2},{}],"table":{"bad":{"name":0},"good":{"name":"ok"}},"shared":{"$":"ref","id":3},"extra":0}},
+  {"op":"addComponent","component":"Group","entity":"b","captureInput":true,"data":{"items":[{"id":1},{"id":2}],"shared":{"$":"ref","id":2}}},
+  {"op":"addComponent","component":"Copy","entity":"a","captureInput":true,"data":{"v":{"$":"typed","name":"Int8Array","data":[1,2]},"meta":{},"extra":1}},
+  {"op":"addComponent","component":"Copy","entity":"a","captureInput":true,"data":{"v":{"$":"typed","name":"Int8Array","data":[-2,3]},"meta":{}}},
+  {"op":"addComponent","component":"Copy","entity":"b","captureInput":true,"data":{"v":[1,2,3],"meta":{}}},
+  {"op":"addComponent","component":"Copy","entity":"c","captureInput":true,"data":{}},
+  {"op":"generateDelta","serializer":"stream","as":"writes"},
+  {"op":"applyDelta","world":"peer","from":"writes"},
+  {"op":"serializeWorld","mode":"binary","as":"final"},
+  {"op":"serializeWorld","mode":"view","world":"peer","as":"replica","sameAs":"final"}
+]
