@@ -322,3 +322,31 @@ fn snapshots_keep_fixed_views_across_reuse_and_reload() -> Result<()> {
     assert_eq!(view.get("1"), Some(123.into()));
     Ok(())
 }
+
+#[test]
+fn query_definition_order_is_registry_local_and_resolves_after_freeze() -> Result<()> {
+    let mut r = Registry::new();
+    for i in 1..32 {
+        r.register(Schema::new(format!("S{i:02}")))?;
+    }
+    let definition = r.define_query(&["S31", "S01"])?;
+    r.register(Schema::new("S00"))?;
+    assert!(r.define_query(&["Missing"]).is_err());
+    for _ in 0..2 {
+        let mut w = r.world()?;
+        let id = w.add_entity()?;
+        w.add_component(1, id, &Value::Undefined, true)?;
+        w.add_component(31, id, &Value::Undefined, true)?;
+        assert_eq!(w.query(&[1, 31])?, [id]);
+        assert_eq!(w.queries()[0].generations, [1, 0]);
+        assert_eq!(definition.execute(&mut w)?, [id]);
+    }
+    let mut fresh = Registry::new();
+    for schema in r.component_list() {
+        fresh.register(schema.clone())?;
+    }
+    let mut w = fresh.world()?;
+    assert!(w.query(&[1, 31])?.is_empty());
+    assert_eq!(w.queries()[0].generations, [0, 1]);
+    Ok(())
+}

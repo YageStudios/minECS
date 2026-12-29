@@ -70,15 +70,17 @@ pub(super) fn load(world: &mut World, bytes: &[u8], delta: bool) -> Result<()> {
         }
     }
 
-    if prefix.version >= 6 {
-        read_masks(world, &mut reader, prefix.wide, delta)?;
-        read_columns(world, &mut reader, prefix.wide, delta)?;
+    let entities = if prefix.version >= 6 {
+        read_masks(world, &mut reader, prefix.wide, delta)
+            .and_then(|()| read_columns(world, &mut reader, prefix.wide, delta))
     } else {
-        read_legacy(world, &mut reader)?;
-    }
+        read_legacy(world, &mut reader)
+    };
+    // Query indices may have moved even when reading a column failed.
     if rebuild {
         world.rebuild_query_links()?;
     }
+    entities?;
     world.recompute_unseen_queries(&header);
     world.received = if prefix.version >= 6 && delta {
         Some(Received {

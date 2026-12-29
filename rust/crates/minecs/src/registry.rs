@@ -1,3 +1,4 @@
+use crate::query::{QueryDefinitions, QueryInstance};
 use crate::{Result, Schema, SystemDescriptor, World};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -18,6 +19,7 @@ pub(crate) fn query_key(mut names: Vec<&str>) -> String {
 pub struct Registry {
     schemas: Vec<Schema>,
     systems: Vec<SystemDescriptor>,
+    definitions: QueryDefinitions,
     frozen: Cell<bool>,
 }
 
@@ -60,6 +62,17 @@ impl Registry {
         self.schemas.iter().find(|s| s.name == name)
     }
 
+    /// Definitions may precede world creation. Component ordinals are
+    /// resolved later so registering another schema cannot shift a handle.
+    pub fn define_query(&self, names: &[&str]) -> Result<QueryInstance> {
+        for &name in names {
+            if self.get_component_by_type(name).is_none() {
+                return Err(format!("minECS - component {name} is not defined"));
+            }
+        }
+        Ok(self.definitions.define(names))
+    }
+
     pub fn system(&mut self, mut descriptor: SystemDescriptor) -> Result<()> {
         if self.systems.iter().any(|s| s.name == descriptor.name) {
             return Err(format!("minECS - duplicate system {}", descriptor.name));
@@ -98,7 +111,7 @@ impl Registry {
                 }
             }
         }
-        let mut world = World::empty(size, self.schemas.clone());
+        let mut world = World::empty(size, self.schemas.clone(), self.definitions.clone());
         for (cid, s) in self.schemas.iter().enumerate() {
             if options
                 .components

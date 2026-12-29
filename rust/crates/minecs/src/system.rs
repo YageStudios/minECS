@@ -141,12 +141,8 @@ pub(crate) struct Instance {
 
 impl World {
     pub(crate) fn bind_system(&mut self, descriptor: &SystemDescriptor) -> Result<()> {
-        let cids = descriptor
-            .components
-            .iter()
-            .map(|name| self.component_id(name))
-            .collect::<Result<Vec<_>>>()?;
-        let query = self.ensure_query(&cids, &descriptor.query_key)?;
+        let names: Vec<_> = descriptor.components.iter().map(String::as_str).collect();
+        let query = self.ensure_query(&self.definitions.define(&names))?;
         self.queries[query].systems.push(self.systems.len());
         self.systems.push(Instance {
             descriptor: descriptor.clone(),

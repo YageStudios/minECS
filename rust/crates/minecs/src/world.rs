@@ -1,3 +1,4 @@
+use crate::query::QueryDefinitions;
 use crate::{Query, Result, Schema, SparseSet, Store, WorldTiming, system::Instance, wire};
 use std::collections::HashSet;
 
@@ -22,6 +23,7 @@ pub struct World {
     pub(crate) schemas: Vec<Schema>,
     pub(crate) components: Vec<Option<WorldComponent>>,
     pub(crate) order: Vec<usize>,
+    pub(crate) definitions: QueryDefinitions,
     pub(crate) queries: Vec<Query>,
     pub(crate) dirty: Vec<usize>,
     pub(crate) stale: Option<HashSet<u32>>,
@@ -36,7 +38,7 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn empty(size: u32, schemas: Vec<Schema>) -> Self {
+    pub(crate) fn empty(size: u32, schemas: Vec<Schema>, definitions: QueryDefinitions) -> Self {
         Self {
             size,
             capacity: size,
@@ -49,6 +51,7 @@ impl World {
             components: (0..schemas.len()).map(|_| None).collect(),
             schemas,
             order: Vec::new(),
+            definitions,
             queries: Vec::new(),
             dirty: Vec::new(),
             stale: Some(HashSet::new()),
