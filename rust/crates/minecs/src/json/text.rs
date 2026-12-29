@@ -87,16 +87,15 @@ fn write_json(
                     out.push('{');
                     let mut first = true;
                     for (key, item) in fields {
-                        if matches!(item, Value::Undefined | Value::Hole) {
-                            continue;
-                        }
-                        if !first {
-                            out.push(',');
-                        }
-                        first = false;
-                        out.push_str(&serde_json::to_string(key).unwrap());
-                        out.push(':');
-                        write_json(item, out, active)?;
+                        item.json_property(active, |item, active| {
+                            if !first {
+                                out.push(',');
+                            }
+                            first = false;
+                            out.push_str(&serde_json::to_string(key).unwrap());
+                            out.push(':');
+                            write_json(item, out, active)
+                        })?;
                     }
                     out.push('}');
                 }
@@ -111,7 +110,9 @@ fn write_json(
                     }
                     out.push('}');
                 }
-                Node::Projected { source, to_json } => write_json(&to_json(source)?, out, active)?,
+                Node::Projected { source, to_json } => {
+                    write_json(&to_json(source)?.json_replacement(), out, active)?
+                }
                 _ => out.push_str(&value.try_to_json()?.to_string()),
             }
             active.remove(&object.id());

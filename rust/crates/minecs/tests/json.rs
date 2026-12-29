@@ -233,3 +233,141 @@ fn malformed_metadata_does_not_replace_a_live_world() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn undefined_projection_omits_object_keys_and_retains_array_positions() -> Result<()> {
+    let mut registry = Registry::new();
+    registry.register(Schema::new("D").field(Field::new("x", FieldType::Object)))?;
+    let mut world = registry.create_world(3, WorldOptions::default())?;
+    let entity = world.add_entity()?;
+    world.add_component(0, entity, &Value::Undefined, true)?;
+    let returned: Value = Node::Projected {
+        source: Value::Null,
+        to_json: |_| Ok(Value::Undefined),
+    }
+    .into();
+    // JSON.stringify(serializeWorld(SerialMode.JSON, world)) in TypeScript.
+    for (value, expected) in [
+        (returned.clone(), json!({})),
+        (Value::object([("foo", returned.clone())]), json!({"x":{}})),
+        (Value::array([returned.clone()]), json!({"x":[null]})),
+        (
+            Value::object([
+                ("head", 1.into()),
+                ("foo", returned.clone()),
+                ("tail", 2.into()),
+            ]),
+            json!({"x":{"head":1,"tail":2}}),
+        ),
+    ] {
+        world.write(0, entity, 0, &value)?;
+        let snapshot = world.serialize_json()?;
+        let text: serde_json::Value = serde_json::from_str(&snapshot.stringify()?).unwrap();
+        assert_eq!(text["entities"][0]["components"]["D"], expected);
+        assert_eq!(
+            snapshot.try_to_json()?["entities"][0]["components"]["D"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn projected_properties_are_evaluated_once_and_preserve_cycle_checks() -> Result<()> {
+    let state = Value::object([("calls", 0.into())]);
+    let projected: Value = Node::Projected {
+        source: state.clone(),
+        to_json: |state| {
+            let index = state.get("calls").unwrap().to_number()?;
+            state.set("calls", (index + 1.0).into())?;
+            Ok(if index == 0.0 {
+                Value::Undefined
+            } else {
+                Value::Null
+            })
+        },
+    }
+    .into();
+    let data = Value::object([("a", projected.clone()), ("b", projected)]);
+    assert_eq!(data.stringify()?, r#"{"b":null}"#);
+    assert_eq!(state.get("calls"), Some(2.into()));
+    state.set("calls", 0.into())?;
+    assert_eq!(data.try_to_json()?, json!({"b":null}));
+    assert_eq!(state.get("calls"), Some(2.into()));
+
+    // A replacement object's own toJSON is not invoked at the same property.
+    let inner = Node::Projected {
+        source: Value::object([("x", 1.into())]),
+        to_json: |_| Err("second projection".into()),
+    };
+    let wrapper = Node::Projected {
+        source: inner.into(),
+        to_json: |value| Ok(value.clone()),
+    };
+    let returned = Value::object([("inner", wrapper.into())]);
+    assert_eq!(returned.stringify()?, r#"{"inner":{"x":1}}"#);
+    assert_eq!(returned.try_to_json()?, json!({"inner":{"x":1}}));
+
+    let wrapped_date = Value::from(Node::Projected {
+        source: Node::Date(0.0).into(),
+        to_json: |value| Ok(value.clone()),
+    });
+    // A Date returned by another toJSON has no enumerable properties.
+    assert_eq!(wrapped_date.stringify()?, "{}");
+    assert_eq!(wrapped_date.try_to_json()?, json!({}));
+    let array = Value::array([wrapped_date, Node::Date(0.0).into()]);
+    assert_eq!(array.stringify()?, r#"[{},"1970-01-01T00:00:00.000Z"]"#);
+    assert_eq!(
+        array.try_to_json()?,
+        json!([{}, "1970-01-01T00:00:00.000Z"])
+    );
+
+    let cyclic: Value = Node::Object(Vec::new()).into();
+    let link: Value = Node::Projected {
+        source: cyclic.clone(),
+        to_json: |item| Ok(item.clone()),
+    }
+    .into();
+    cyclic.set("link", link)?;
+    assert_eq!(
+        cyclic.stringify().unwrap_err(),
+        "Converting circular structure to JSON"
+    );
+    assert_eq!(
+        cyclic.try_to_json().unwrap_err(),
+        "Converting circular structure to JSON"
+    );
+    Ok(())
+}
+
+#[test]
+fn json_parser_distinguishes_malformed_utf16_from_literal_backslashes() -> Result<()> {
+    for malformed in [
+        r#""\u""#,
+        r#""\uD80""#,
+        r#""\ud8G0""#,
+        r#""\ud800\udcZZ""#,
+        r#""\uD800\x00""#,
+        r#""\ud800\"#,
+        r#"{"\ud800":2}"#,
+    ] {
+        assert!(
+            Value::parse_json(malformed).is_err(),
+            "accepted {malformed:?}"
+        );
+    }
+    let text = r#"{"\\uD800":["\uD83D\uDE00","\uD800\\uD800","\\\uDC00","\u005C\uD800","\\\\","\\uXYZ!","\\n"]}"#;
+    let value = Value::parse_json(text)?;
+    let array = value.get(r#"\uD800"#).unwrap();
+    assert_eq!(array.get("0"), Some("😀".into()));
+    let mut units = vec![0xd800];
+    units.extend(r#"\uD800"#.encode_utf16());
+    assert_eq!(array.get("1"), Some(Value::Wtf16(units)));
+    assert_eq!(array.get("2"), Some(Value::Wtf16(vec![92, 0xdc00])));
+    assert_eq!(array.get("3"), Some(Value::Wtf16(vec![92, 0xd800])));
+    assert_eq!(array.get("4"), Some(r#"\\"#.into()));
+    assert_eq!(array.get("5"), Some(r#"\uXYZ!"#.into()));
+    assert_eq!(array.get("6"), Some(r#"\n"#.into()));
+    assert!(value.deep_equal(&Value::parse_json(&value.stringify()?)?));
+    Ok(())
+}

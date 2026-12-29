@@ -56,9 +56,10 @@ impl Value {
                     Node::Object(entries) => {
                         let mut map = Map::new();
                         for (key, value) in entries {
-                            if !matches!(value, Self::Undefined | Self::Hole) {
+                            value.json_property(active, |value, active| {
                                 map.insert(key.clone(), value.json_inner(active)?);
-                            }
+                                Ok(())
+                            })?;
                         }
                         Json::Object(map)
                     }
@@ -71,12 +72,58 @@ impl Value {
                         Json::Object(map)
                     }
                     Node::Date(ms) => date_string(*ms).map_or(Json::Null, Json::String),
-                    Node::Projected { source, to_json } => to_json(source)?.json_inner(active)?,
+                    Node::Projected { source, to_json } => {
+                        to_json(source)?.json_replacement().json_inner(active)?
+                    }
                 };
                 active.remove(&object.id());
                 Ok(result)
             }
         }
+    }
+
+    /// JSON.stringify decides whether to emit a key after invoking toJSON.
+    /// Keep the wrapper on the active path while visiting its replacement.
+    pub(crate) fn json_property(
+        &self,
+        active: &mut HashSet<usize>,
+        emit: impl FnOnce(&Self, &mut HashSet<usize>) -> Result<()>,
+    ) -> Result<()> {
+        if matches!(self, Self::Undefined | Self::Hole) {
+            return Ok(());
+        }
+        if let Self::Object(object) = self {
+            if let Node::Projected { source, to_json } = &*object.read() {
+                if !active.insert(object.id()) {
+                    return Err("Converting circular structure to JSON".into());
+                }
+                let projected = to_json(source)?.json_replacement();
+                if !matches!(projected, Self::Undefined | Self::Hole) {
+                    emit(&projected, active)?;
+                }
+                active.remove(&object.id());
+                return Ok(());
+            }
+        }
+        emit(self, active)
+    }
+
+    /// At one key JavaScript calls toJSON once. If the replacement is
+    /// another class instance, only its enumerable data properties remain.
+    pub(crate) fn json_replacement(self) -> Self {
+        if let Self::Object(object) = &self {
+            match &*object.read() {
+                Node::Projected {
+                    source: Self::Object(state),
+                    ..
+                } if matches!(&*state.read(), Node::Object(_)) => {
+                    return Self::Object(state.clone());
+                }
+                Node::Projected { .. } | Node::Date(_) => return Node::Object(Vec::new()).into(),
+                _ => {}
+            }
+        }
+        self
     }
 
     /// `addComponent` calls toJSON on each top-level override value. Nested
