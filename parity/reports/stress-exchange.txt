@@ -1,21 +1,21 @@
 Verified baseline and post-delta bytes for TypeScript → TypeScript.
 Native minECS stress (4000000 entities)
-createWorld                                     0.065 ms
-addEntity + components                        518.631 ms
-first query                                     0.000 ms
-stepWorld x1                                   17.709 ms
-stepWorld x5                                   88.682 ms
-serialize binary                              101.241 ms
+createWorld                                     0.053 ms
+addEntity + components                        511.350 ms
+first query                                     0.001 ms
+stepWorld x1                                   17.259 ms
+stepWorld x5                                   86.541 ms
+serialize binary                               99.011 ms
 Full bytes 184055096
-deserialize binary (new world)                169.185 ms
+deserialize binary (new world)                168.906 ms
 Verified Rust → Rust baseline bytes.
-delta serializer first (full) frame           140.228 ms
-remove 1000 entities                            0.037 ms
-delta frame after a step                       56.168 ms
+delta serializer first (full) frame           132.061 ms
+remove 1000 entities                            0.039 ms
+delta frame after a step                       58.798 ms
 Delta bytes 71994204
-apply delta                                    39.590 ms
+apply delta                                    36.193 ms
 Verified replica bytes.
-Peak RSS KiB 1317348
+Peak RSS KiB 1317744
 Verified TypeScript → Rust baseline and post-delta bytes, fresh and in-place.
 Verified baseline and post-delta bytes for Rust → TypeScript.
 All four directions matched for 4000000 entities. Full 184055096, delta 71994204, final 184045096 bytes.

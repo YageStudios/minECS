@@ -1,6 +1,6 @@
 # Native optimization measurements
 
-These pairs measure the Rust runtime at `5af11cd` on the same inputs as the
+These pairs measure the Rust runtime at `0fbd91a` on the same inputs as the
 earlier revisions below. The [main benchmark report](../BENCHMARKS.md) has
 the warmed TypeScript comparison and the complete simulation timings.
 The [raw samples](../parity/reports/paired.json) include every measured
@@ -43,18 +43,18 @@ generated source. Accessor updates and system steps cover 100 passes.
 
 | Measurement | Earlier | Current |
 | --- | ---: | ---: |
-| `world` | 0.2852 | 0.0495 |
-| `addPosition` | 6.2715 | 3.9344 |
-| `addTwo` | 13.1714 | 8.7967 |
-| `addNumeric` | 0.8061 | 0.8014 |
-| `addNumericTwo` | 2.3622 | 2.3523 |
-| `generatedReadWrite` | 14.9821 | 13.9857 |
-| `step` | 74.8679 | 63.7288 |
-| `queryHas` | 0.1847 | 0.2333 |
-| `binary` | 1.6569 | 1.7640 |
-| `loadBinary` | 4.2892 | 3.0350 |
-| `delta` | 0.0444 | 0.0323 |
-| `applyDelta` | 0.2508 | 0.2488 |
+| `world` | 0.2846 | 0.0505 |
+| `addPosition` | 6.2834 | 3.9604 |
+| `addTwo` | 13.1413 | 8.8598 |
+| `addNumeric` | 0.8056 | 0.8031 |
+| `addNumericTwo` | 2.3632 | 2.3719 |
+| `generatedReadWrite` | 14.9973 | 13.9921 |
+| `step` | 75.0164 | 65.0361 |
+| `queryHas` | 0.1843 | 0.1384 |
+| `binary` | 1.6585 | 1.7776 |
+| `loadBinary` | 4.3151 | 2.9983 |
+| `delta` | 0.0445 | 0.0313 |
+| `applyDelta` | 0.2516 | 0.2461 |
 
 A separate `memusage --no-timer <compare> basic 50000 1 0` run counts
 the entire process, including both insertion paths, setup and serialization.
@@ -82,9 +82,9 @@ iterations per cell.
 
 | Fields | Ordered before | Ordered now | Rotated before | Rotated now | Partial before | Partial now | Empty before | Empty now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 | 3.671 | 3.629 | 8.881 | 4.065 | 11.684 | 8.645 | 4.108 | 2.913 |
-| 4 | 4.744 | 4.731 | 15.283 | 5.621 | 20.036 | 13.558 | 5.384 | 3.163 |
-| 8 | 7.605 | 7.696 | 29.415 | 9.935 | 34.785 | 21.743 | 7.877 | 3.970 |
+| 2 | 3.683 | 3.604 | 8.897 | 4.073 | 11.997 | 8.768 | 4.131 | 2.927 |
+| 4 | 4.759 | 4.750 | 15.321 | 5.670 | 20.136 | 13.679 | 5.405 | 3.202 |
+| 8 | 7.597 | 7.579 | 29.375 | 9.693 | 35.135 | 21.680 | 7.912 | 3.911 |
 
 For up to eight shuffled scalar fields, a stack array holds the positions
 of the validated input values. This avoids repeating the key search when
@@ -111,16 +111,16 @@ difference from process VmRSS before world creation.
 
 | Measurement | Sparse before | Sparse now | Dense before | Dense now |
 | --- | ---: | ---: | ---: | ---: |
-| Create world | 52.597 | 0.018 | 53.271 | 0.020 |
-| Add entities | 23.667 | 23.649 | 23.657 | 23.969 |
-| Add names | 8.724 | 9.205 | 623.293 | 590.606 |
-| Create through population | 84.899 | 32.822 | 700.337 | 614.675 |
-| First accessor pass | 0.107 | 0.280 | 105.666 | 102.939 |
-| Warm accessor pass | 0.108 | 0.130 | 105.404 | 103.024 |
-| First column scan | 4.205 | 2.260 | 4.069 | 3.901 |
-| Warm column scan | 4.076 | 2.315 | 4.058 | 3.882 |
-| RSS growth, created (MiB) | 122.09 | 0.02 | 122.09 | 0.03 |
-| RSS growth, populated (MiB) | 167.98 | 48.84 | 289.93 | 290.91 |
+| Create world | 52.365 | 0.020 | 53.133 | 0.022 |
+| Add entities | 23.580 | 23.471 | 23.597 | 23.910 |
+| Add names | 8.891 | 9.188 | 620.132 | 591.423 |
+| Create through population | 84.807 | 32.752 | 696.923 | 615.363 |
+| First accessor pass | 0.106 | 0.255 | 106.180 | 103.290 |
+| Warm accessor pass | 0.111 | 0.127 | 105.423 | 103.126 |
+| First column scan | 4.163 | 2.253 | 4.074 | 3.883 |
+| Warm column scan | 4.099 | 2.303 | 4.090 | 3.877 |
+| RSS growth, created (MiB) | 122.09 | 0.07 | 122.09 | 0.07 |
+| RSS growth, populated (MiB) | 167.98 | 48.88 | 289.93 | 290.96 |
 
 The index occupies about 1 MiB per four million slots. Dense storage pays
 that overhead on top of the slots themselves. The [page-layout experiment](DYNAMIC.md)
@@ -139,9 +139,9 @@ between baseline sends is outside the timer.
 
 | Slots and populated names | Snapshot before | Snapshot now | Baseline before | Baseline now |
 | --- | ---: | ---: | ---: | ---: |
-| 50,000 empty | 0.0556 | 0.0384 | 0.1783 | 0.0398 |
-| 50,000 dense | 0.5224 | 0.4229 | 9.3186 | 7.2668 |
-| 4,000,000 with 4,000 names | 5.1122 | 3.7424 | 68.2078 | 5.3251 |
+| 50,000 empty | 0.0557 | 0.0382 | 0.1757 | 0.0400 |
+| 50,000 dense | 0.5150 | 0.4436 | 9.3914 | 7.2835 |
+| 4,000,000 with 4,000 names | 5.2320 | 3.8068 | 68.3385 | 5.3743 |
 
 Skipping untouched pages avoids checking millions of undefined slots
 against a fresh shadow map. A first trial using page traversal alone
@@ -150,3 +150,37 @@ lookups for primitive values removed that extra work. The writer still
 follows shared object graphs, registers shape definitions in logical id
 order and visits explicit clears during resynchronization. See the
 [wire rules](WIRE.md#masks-and-columns-all-modes).
+
+## Membership lookup and numeric sends
+
+An intermediate integrated build at `9defdb6` spent 0.231 ms on 50,000
+membership checks, compared with 0.185 ms on the original optimized-build
+baseline. A separate [comparison of variants](../parity/reports/membership-wire-profile.json)
+used the same benchmark, input, build profile and CPU 5. Each round ran
+every variant once in rotating order. The initial comparison used three
+rounds of nine samples after five warmups. A second used five rounds,
+giving 45 measurements per variant. The large stress runs used four rounds
+of fresh processes. Each program checked its outputs.
+
+| Median | Before tuning | Query only | Query and direct shadow writes |
+| --- | ---: | ---: | ---: |
+| Membership, 50,000 checks | 0.23476 | 0.14693 | 0.13840 |
+| Full binary, 50,000 entities | 1.79802 | 1.79649 | 1.77666 |
+| Incremental send, 50,000 entities | 0.03199 | 0.03205 | 0.03116 |
+| Full binary, four million entities | 94.277 | 94.050 | 91.726 |
+| Initial delta baseline, four million entities | 140.972 | 140.906 | 135.216 |
+| Incremental send, four million entities | 56.382 | 56.302 | 56.647 |
+
+For [membership](crates/minecs/src/query.rs), the caller can inline
+the materialized sparse set check. Only an unmaterialized draw query for
+a live id resolves masks and can return an error. The [numeric writer](crates/minecs/src/wire/encode.rs)
+resolves the matching shadow slice once for the initial full send. It
+writes the same nonzero values in the same order, including negative zero.
+
+A single stack buffer with a variable starting offset raised the small
+snapshot median from 1.790 to 2.471 ms in the first experiment. Reserving
+space per entry took 1.984 ms in the second. Separate ten- and twelve-byte
+buffers brought the small delta to 0.028 ms and the large delta to
+55.299 ms, with a small snapshot median of 1.803 ms. The final version
+keeps the simpler writer and the direct shadow update. The [packet
+tests](WIRE.md#reproduction-and-regression-coverage) check both index widths.

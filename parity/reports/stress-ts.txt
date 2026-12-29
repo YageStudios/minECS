@@ -1,15 +1,15 @@
 ================================================================================
   minECS stress (4,000,000 entities)
-  Date: 2026-12-29T03:47:03.601Z
+  Date: 2026-12-29T04:12:46.062Z
 ================================================================================
-  createWorld                                        12.4ms
-  addEntity + components                            794.3ms
+  createWorld                                        12.0ms
+  addEntity + components                            815.0ms
   first query                                         0.0ms   2,000,000 matches
-  stepWorld x1 (system over half the world)        1563.6ms
-  stepWorld x5                                       93.6ms
-  serialize binary (full)                           528.5ms   175.5MB
-  deserialize binary (new world)                    346.1ms
-  delta serializer first (full) frame               508.0ms   175.5MB
-  remove 1000 entities                                1.1ms
-  delta frame after a step                          325.9ms   68.7MB
-  apply delta                                        77.5ms
+  stepWorld x1 (system over half the world)        1598.6ms
+  stepWorld x5                                       95.3ms
+  serialize binary (full)                           538.4ms   175.5MB
+  deserialize binary (new world)                    358.3ms
+  delta serializer first (full) frame               598.9ms   175.5MB
+  remove 1000 entities                                1.2ms
+  delta frame after a step                          317.3ms   68.7MB
+  apply delta                                        76.4ms
