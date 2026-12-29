@@ -110,6 +110,16 @@ pub fn apply(
             }
             return Ok(json!(eid));
         }
+        "sum" if op["generated"] == true => {
+            let id = world.component_id(string(op, "component")?)?;
+            constructors.sum(
+                world,
+                id,
+                string(op, "field")?,
+                entity(aliases, &op["entity"])?,
+                entity(aliases, &op["other"])?,
+            )?;
+        }
         "get" | "getIndex" | "set" | "setIndex" | "sum" | "copy" => {
             return access(world, op, aliases);
         }
@@ -193,8 +203,9 @@ pub fn apply(
                 "addComponent" => {
                     let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
                     let reset = op["reset"] != false;
-                    let outcome = if op["generated"] == true {
-                        constructors.add(world, cid, eid, &data, reset)
+                    let required = op["requireBinding"] == true;
+                    let outcome = if required || op["generated"] == true {
+                        constructors.add(world, cid, eid, &data, reset, required)
                     } else {
                         world.add_component(cid, eid, &data, reset)
                     };

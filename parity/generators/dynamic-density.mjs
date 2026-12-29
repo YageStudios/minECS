@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { checkedTrace } from "./operations.mjs";
 
 const size = Number(process.argv[2] ?? 4097);
 if (!Number.isSafeInteger(size) || size < 3) {
@@ -69,5 +70,5 @@ ops.push(
 const dir = new URL("../reports/local/", import.meta.url);
 mkdirSync(dir, { recursive: true });
 const path = fileURLToPath(new URL("dynamic-density-" + size + ".json", dir));
-writeFileSync(path, JSON.stringify(ops) + "\n");
+writeFileSync(path, JSON.stringify(checkedTrace(ops)) + "\n");
 console.log(path);

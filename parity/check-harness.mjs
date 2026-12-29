@@ -106,6 +106,8 @@ test("matching errors or stale local worlds cannot satisfy an explicit lockstep 
 test("every lockstep action checks two delta streams and both restored snapshots", () => {
   const run = make();
   const saved = new Map();
+  const bindings = new Set();
+  const sums = new Set();
   let ticks = 0,
     invalid = 0,
     actions = 0,
@@ -116,7 +118,23 @@ test("every lockstep action checks two delta streams and both restored snapshots
     const observation = run(op);
     const { result, error, worlds } = observation;
     assert.equal(checkObservation(op, observation), undefined);
-    if (op.op === "addComponent") assert.ok(Object.hasOwn(observation, "input"));
+    if (op.op === "addComponent") {
+      assert.ok(Object.hasOwn(observation, "input"));
+      if (op.world === "typed" && op.component !== "Name") {
+        assert.equal(op.requireBinding, true);
+        bindings.add(op.component);
+      }
+    }
+    if (op.op === "sum") {
+      assert.equal(op.generated === true, op.world === "typed");
+      if (op.generated) {
+        sums.add(op.component + "." + op.field);
+        if (op.component === "Precise") {
+          const { values } = worlds.typed.components.find((c) => c.name === op.component);
+          assert.equal(values[op.field][op.entity], op.field === "x" ? 2 * Number.MIN_VALUE : 0xfffffffe);
+        }
+      }
+    }
     if (op.op === "addComponent" && op.component === "Packed" && op.data.x === undefined) {
       assert.equal(error, "Invalid schema for component Packed on entity 1");
       invalid++;
@@ -140,6 +158,8 @@ test("every lockstep action checks two delta streams and both restored snapshots
   }
   assert.equal(ticks, 32);
   assert.equal(invalid, 3);
+  assert.deepEqual(bindings, new Set(["Position", "Velocity", "Packed", "Precise"]));
+  assert.deepEqual(sums, new Set(["Packed.x", "Packed.y", "Precise.x", "Precise.y"]));
   assert.equal(packets, (actions + 1) * 2);
   assert.equal(snapshots, (actions + 1) * 3);
   assert.ok(patches > 0, "snapshot checks must leave incremental patch mode reachable");

@@ -47,7 +47,11 @@ export function lockstep(seed, frames) {
 
   function play(action) {
     const typed = { ...action, world: "typed" };
-    if (action.op === "addComponent") typed.generated = true;
+    if (action.op === "addComponent") {
+      typed.generated = true;
+      if (action.component !== "Name") typed.requireBinding = true;
+    }
+    if (action.op === "sum") typed.generated = true;
     ops.push(action, typed, { ...action, world: "snapshotSource", matchWorlds: ["main", "typed"] });
     verify();
   }
@@ -74,6 +78,10 @@ export function lockstep(seed, frames) {
   play({ op: "addComponent", component: "Packed", entity: 1, data: { x: "duplicate" } });
   play({ op: "addComponent", component: "Position", entity: 1 });
   play({ op: "query", components: ["Position", "Packed"] });
+  // Fractional float32 sum, aliased subnormal addition and uint32 wrap.
+  play({ op: "sum", component: "Packed", entity: 0, other: 1, field: "x" });
+  play({ op: "sum", component: "Precise", entity: 0, other: 0, field: "x" });
+  play({ op: "sum", component: "Precise", entity: 0, other: 16, field: "y" });
 
   for (let tick = 0; tick < frames; tick++) {
     if (tick % 11 === 0) {
