@@ -28,7 +28,7 @@ impl Schema {
     /// Decorator-style JSON Schema for editors and compatibility tooling.
     /// Use [Schema::fields] for concrete typed array widths and flags.
     pub fn json_schema(&self) -> Json {
-        if self.is_component && self.fields.is_empty() {
+        if self.is_tag() {
             return Json::Bool(false);
         }
         let mut metadata = self.object_metadata();
@@ -43,10 +43,13 @@ impl Schema {
             if let Some(default) = &field.default {
                 property["default"] = default.to_json();
             }
-            if field.kind != FieldType::Any && (field.nullable || !field.secondary.is_empty()) {
+            let reserved = self.is_component && field.name == "type";
+            if field.kind != FieldType::Any
+                && (reserved || field.nullable || !field.secondary.is_empty())
+            {
                 let mut types = vec![field.kind.schema_type()];
                 types.extend(field.secondary.iter().map(FieldType::schema_type));
-                if field.nullable {
+                if field.nullable || reserved {
                     // @defaultValue runs first. Its non-null type occupies
                     // the first position, even when @type contributes another.
                     let default = field.default_type();
@@ -55,18 +58,27 @@ impl Schema {
                             types[..=i].rotate_right(1);
                         }
                     }
-                    let at = if field.nullable_applied_first {
-                        usize::from(default.is_some() && !field.null_before_default)
-                    } else {
-                        types.len()
-                    };
-                    types.insert(at, "null");
+                    if field.nullable {
+                        let at = if field.nullable_applied_first {
+                            usize::from(default.is_some() && !field.null_before_default)
+                        } else {
+                            types.len()
+                        };
+                        types.insert(at, "null");
+                    }
                 }
-                property["type"] = types.into();
+                if reserved && !types.contains(&"string") {
+                    types.push("string");
+                }
+                property["type"] = if types.len() == 1 {
+                    types[0].into()
+                } else {
+                    types.into()
+                };
             }
             properties.insert(field.name.clone(), property);
         }
-        if self.is_component {
+        if self.is_component && !properties.contains_key("type") {
             properties.insert("type".into(), json!({"type":"string"}));
         }
         json!({"type":"object","additionalProperties":false,"properties":properties,"required":self.required_keys})

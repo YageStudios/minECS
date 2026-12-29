@@ -1,5 +1,7 @@
 use crate::{FieldHandle, Result, Scalar, Schema, Store, Value, World, WorldComponent};
 
+const READ_ONLY_TYPE: &str = "Cannot assign to read only property 'type' of object '#<Object>'";
+
 /// Like a component accessor, this address continues to refer to the same slot
 /// after removal, reload or id reuse. Resolve it against its original world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,32 @@ impl Accessor {
     /// Assign through the accessor, including fixed-array prefix copy semantics.
     pub fn write(self, world: &mut World, field: usize, value: &Value) -> Result<()> {
         world.write(self.component, self.entity, field, value)
+    }
+
+    /// Read a property by name, including the implicit component name on tags.
+    pub fn read_named(self, world: &mut World, name: &str) -> Result<Value> {
+        world.component(self.component)?;
+        let schema = world.schema(self.component);
+        if name == "type" {
+            return Ok(schema.name.clone().into());
+        }
+        match schema.field_index(name) {
+            Some(field) => self.read(world, field),
+            None => Ok(Value::Undefined),
+        }
+    }
+
+    /// Assign a property by name. The component name is always read-only.
+    pub fn write_named(self, world: &mut World, name: &str, value: &Value) -> Result<()> {
+        world.component(self.component)?;
+        if name == "type" {
+            return Err(READ_ONLY_TYPE.into());
+        }
+        let field = world
+            .schema(self.component)
+            .field_index(name)
+            .ok_or("minECS - unknown component field")?;
+        self.write(world, field, value)
     }
 }
 
@@ -167,6 +195,17 @@ impl World {
                 self.schemas[cid].name
             ));
         }
+        let schema = &self.schemas[cid];
+        if schema.needs_full_validation() {
+            let input = Value::object(
+                schema
+                    .fields
+                    .iter()
+                    .zip(values)
+                    .map(|(field, &number)| (field.name.clone(), Value::Number(number))),
+            );
+            return self.add_component(cid, eid, &input, true);
+        }
         for (field, (column, &value)) in columns.iter_mut().zip(values).enumerate() {
             column.set_number(eid, value);
             self.tracking.mark(cid, field, eid);
@@ -247,6 +286,9 @@ impl World {
     /// Read a field as a JS value. Fixed arrays and dynamic objects can alias live data.
     pub fn read(&mut self, cid: usize, eid: u32, field: usize) -> Result<Value> {
         self.component(cid)?;
+        if self.schemas[cid].is_type_column(field) {
+            return Ok(self.schemas[cid].name.clone().into());
+        }
         let value = self.components[cid]
             .as_mut()
             .unwrap()
@@ -263,6 +305,9 @@ impl World {
     /// Apply accessor conversion without repeating schema validation.
     pub fn write(&mut self, cid: usize, eid: u32, field: usize, value: &Value) -> Result<()> {
         self.component(cid)?;
+        if self.schemas[cid].is_type_column(field) {
+            return Err(READ_ONLY_TYPE.into());
+        }
         let c = self.components[cid].as_mut().unwrap();
         let column = c
             .store
@@ -334,6 +379,9 @@ impl World {
         let count = self.component(cid)?.store.columns.len();
         let mut entries = Vec::with_capacity(count + 1);
         for field in 0..count {
+            if self.schemas[cid].is_type_column(field) {
+                continue;
+            }
             let value = self.read(cid, eid, field)?;
             entries.push((self.schemas[cid].fields[field].name.clone(), value));
         }

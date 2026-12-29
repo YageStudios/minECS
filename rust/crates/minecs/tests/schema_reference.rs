@@ -363,3 +363,70 @@ fn underscore_decorators_keep_literal_keys_and_required_order() {
         assert_eq!(observed, expected["hidden"][i], "probe {i}");
     }
 }
+
+#[test]
+fn component_type_validation_raw_columns_and_resets() -> minecs::Result<()> {
+    use FieldType::*;
+    let expected = reference();
+    let mut registry = minecs::Registry::new();
+    for (name, kind) in [
+        ("Text", String),
+        ("Object", Object),
+        ("Enum", Enum(vec![("First".to_owned(), 1.0)])),
+        ("Number", Number),
+        ("DefaultNumber", Number),
+        ("Bool", Boolean),
+        ("Fixed", Fixed(Box::new(Int8), 2)),
+    ] {
+        let mut field = Field::new("type", kind);
+        if name == "DefaultNumber" {
+            field = field.default_value(44);
+        }
+        let schema = Schema::new(name).field(field);
+        let valid = [
+            json!({}),
+            json!({"type":"text"}),
+            json!({"type":1}),
+            json!({"type":null}),
+            json!({"type":false}),
+            json!({"type":[1]}),
+            json!({"type":{}}),
+        ]
+        .map(|input| schema.validate(&Value::from_json(&input)).is_ok());
+        let types = &schema.json_schema()["properties"]["type"]["type"];
+        assert_eq!(types, &expected["reserved"][name][0], "{name}");
+        assert_eq!(json!(valid), expected["reserved"][name][1], "{name}");
+        registry.register(schema)?;
+    }
+
+    let mut world = registry.create_world(4, Default::default())?;
+    let eid = world.add_entity()?;
+    for name in ["Number", "DefaultNumber", "Bool", "Fixed"] {
+        let id = world.component_id(name)?;
+        world.add_component(id, eid, &Value::Undefined, true)?;
+        let raw = |w: &minecs::World| show(&w.read_raw(id, eid, 0).unwrap());
+        let values = &expected["reserved"][name];
+        assert_eq!(raw(&world), values[2], "{name}");
+        if name == "Fixed" {
+            world.set_element(id, eid, 0, 0, 77.0);
+            world.set_element(id, eid, 0, 1, 78.0);
+        } else {
+            world.set_number(id, eid, 0, 77.0);
+        }
+        assert_eq!(world.read(id, eid, 0)?, name.into());
+        assert!(world.write(id, eid, 0, &100.into()).is_err());
+        assert_eq!(
+            world.snapshot_component(id, eid)?.to_json(),
+            json!({"type":name})
+        );
+        let mut copy = registry.create_world(4, Default::default())?;
+        copy.load_json(&world.serialize_json()?)?;
+        assert_eq!(raw(&copy), values[3], "{name} JSON");
+        copy.load_binary(&world.serialize_binary()?)?;
+        assert_eq!(raw(&copy), values[4], "{name} binary");
+        world.remove_component(id, eid)?;
+        world.add_component(id, eid, &Value::Undefined, true)?;
+        assert_eq!(raw(&world), values[5], "{name} re-add");
+    }
+    Ok(())
+}

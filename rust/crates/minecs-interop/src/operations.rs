@@ -21,9 +21,59 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
     let cid = world.component_id(string(op, "component")?)?;
     let eid = entity(aliases, &op["entity"])?;
     let key = string(op, "field")?;
+    let action = string(op, "op")?;
+    let accessor = world.accessor(cid, eid)?;
+    match action {
+        "get" => return Ok(Encoder::default().encode(&accessor.read_named(world, key)?)),
+        "set" => {
+            accessor.write_named(world, key, &decode(&op["value"])?)?;
+            return Ok(Json::Null);
+        }
+        "copy" => {
+            let src = &op["source"];
+            let id = world.component_id(string(src, "component")?)?;
+            let from = world.accessor(id, entity(aliases, &src["entity"])?)?;
+            let value = from.read_named(world, string(src, "field")?)?;
+            accessor.write_named(world, key, &value)?;
+            return Ok(Json::Null);
+        }
+        "getIndex" | "setIndex" if key == "type" => {
+            // JS indexes a component's name by UTF-16 code unit, even if
+            // the raw store happens to have a fixed column named "type".
+            let name = &world.schema(cid).name;
+            let index = &op["index"];
+            let key = index
+                .as_str()
+                .map_or_else(|| index.to_string(), str::to_owned);
+            let unit = key
+                .parse::<usize>()
+                .ok()
+                .filter(|i| i.to_string() == key)
+                .and_then(|i| name.encode_utf16().nth(i));
+            if action == "setIndex" {
+                return Err(if unit.is_some() || key == "length" {
+                    format!("Cannot assign to read only property '{key}' of string '{name}'")
+                } else {
+                    format!("Cannot create property '{key}' on string '{name}'")
+                });
+            }
+            let value = if key == "length" {
+                Value::Number(name.encode_utf16().count() as f64)
+            } else {
+                unit.map_or(Value::Undefined, |unit| Value::from_utf16(vec![unit]))
+            };
+            return Ok(Encoder::default().encode(&value));
+        }
+        "sum" if key == "type" => {
+            let other = entity(aliases, &op["other"])?;
+            let rhs = world.accessor(cid, other)?.read_named(world, key)?;
+            accessor.write_named(world, key, &rhs)?;
+            return Ok(Json::Null);
+        }
+        _ => {}
+    }
     let field = world.schema(cid).field_index(key).ok_or("unknown field")?;
-    match string(op, "op")? {
-        "get" => return Ok(Encoder::default().encode(&world.read(cid, eid, field)?)),
+    match action {
         "getIndex" => {
             let index = op["index"].as_u64().ok_or("expected a numeric index")? as usize;
             let kind = &world.schema(cid).fields[field].kind;
@@ -47,7 +97,6 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
             };
             return Ok(Encoder::default().encode(&item.unwrap_or(Value::Undefined)));
         }
-        "set" => world.write(cid, eid, field, &decode(&op["value"])?)?,
         "setIndex" => {
             let value = decode(&op["value"])?;
             let kind = &world.schema(cid).fields[field].kind;
@@ -61,17 +110,6 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
                     .map_or_else(|| index.to_string(), str::to_owned);
                 world.read(cid, eid, field)?.set(&key, value)?;
             }
-        }
-        "copy" => {
-            let src = &op["source"];
-            let id = world.component_id(string(src, "component")?)?;
-            let from = entity(aliases, &src["entity"])?;
-            let key = world
-                .schema(id)
-                .field_index(string(src, "field")?)
-                .ok_or("unknown source field")?;
-            let value = world.read(id, from, key)?;
-            world.write(cid, eid, field, &value)?;
         }
         "sum" => {
             let other = entity(aliases, &op["other"])?;

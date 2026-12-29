@@ -211,6 +211,79 @@ fn required_keys_bind_across_declarations_in_decorator_order() {
 }
 
 #[test]
+fn plain_nested_type_is_a_regular_property_in_declaration_order() {
+    let child = Schema::new("Child")
+        .field(Field::new("a", FieldType::String))
+        .field(Field::new("type", FieldType::String).required())
+        .field(Field::new("b", FieldType::String))
+        .field(Field::new("3", FieldType::String))
+        .field(Field::new("n", FieldType::Number));
+    let names = |schema: &Schema| {
+        schema
+            .declared_fields()
+            .map(|f| f.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&child), ["3", "a", "type", "b", "n"]);
+    assert_eq!(child.field_index("type"), None);
+    let child = child.plain();
+    assert_eq!(names(&child), ["3", "a", "type", "b", "n"]);
+    assert_eq!(child.field_index("type"), Some(3));
+    let parent =
+        Schema::new("Parent").field(Field::new("child", FieldType::Nested(Box::new(child))));
+    assert!(parent.validate(&data(json!({"child":{}}))).is_err());
+    assert!(parent.validate(&data(json!({"child":{"type":1}}))).is_err());
+    parent
+        .validate(&data(json!({"child":{"type":"ok"}})))
+        .unwrap();
+}
+
+#[test]
+fn generated_rows_respect_unbound_requirements_and_read_only_component_type() -> minecs::Result<()>
+{
+    let mut registry = Registry::new();
+    registry.register(
+        Schema::new("Typed")
+            .field(Field::new("type", FieldType::Number))
+            .field(Field::new("x", FieldType::Number)),
+    )?;
+    registry
+        .register(Schema::new("Hidden").field(Field::new("_n", FieldType::Number).required()))?;
+    registry.register(
+        Schema::new("Required")
+            .field(Field::new("type", FieldType::String).required())
+            .field(Field::new("x", FieldType::Number)),
+    )?;
+    let mut world = registry.create_world(4, Default::default())?;
+    let e = world.add_entity()?;
+    for name in ["Hidden", "Required"] {
+        let id = world.component_id(name)?;
+        assert_eq!(
+            world.add_numbers(id, e, &[8.0]).unwrap_err(),
+            format!("Invalid schema for component {name} on entity 0")
+        );
+        assert!(!world.has_component(id, e));
+    }
+    let id = world.component_id("Typed")?;
+    world.add_numbers(id, e, &[12.0, 8.0])?;
+    let a = world.accessor(id, e)?;
+    assert_eq!(world.read_raw(id, e, 0)?, 0.into());
+    assert_eq!(a.read_named(&mut world, "type")?, "Typed".into());
+    assert_eq!(a.read_named(&mut world, "missing")?, Value::Undefined);
+    assert_eq!(
+        a.snapshot(&mut world)?.stringify()?,
+        r#"{"x":8,"type":"Typed"}"#
+    );
+    assert_eq!(
+        a.write_named(&mut world, "type", &12.into()).unwrap_err(),
+        "Cannot assign to read only property 'type' of object '#<Object>'"
+    );
+    a.write_named(&mut world, "x", &10.into())?;
+    assert_eq!(a.read_named(&mut world, "x")?, 10.into());
+    Ok(())
+}
+
+#[test]
 fn nested_arrays_and_maps_have_schema_defaults_and_strict_properties() {
     let inner = Schema::new("Inner")
         .plain()

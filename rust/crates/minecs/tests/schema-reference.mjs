@@ -217,6 +217,49 @@ result.hidden = hidden.map((Probe) => [
   ),
 ]);
 
+// @Component adds a string alternative even when a decorator has already
+// created a "type" property. Only typed columns survive in the raw store.
+const reserved = reference();
+const typeProbes = {
+  Text: "string",
+  Object: "object",
+  Enum: { 1: "First", First: 1 },
+  Number: "number",
+  DefaultNumber: "number",
+  Bool: "boolean",
+  Fixed: ["int8", 2],
+};
+result.reserved = {};
+for (const [name, kind] of Object.entries(typeProbes)) {
+  class Probe extends reserved.Schema {}
+  if (name === "DefaultNumber") reserved.defaultValue(44)(Probe.prototype, "type");
+  reserved.type(kind)(Probe.prototype, "type");
+  reserved.Component(name)(Probe);
+  result.reserved[name] = [
+    Probe.schema.properties.type.type,
+    [{}, { type: "text" }, { type: 1 }, { type: null }, { type: false }, { type: [1] }, { type: {} }].map((v) =>
+      Probe.validate(v),
+    ),
+  ];
+}
+const rawTypeWorld = reserved.createWorld(4);
+const rawTypeEntity = reserved.addEntity(rawTypeWorld);
+for (const name of ["Number", "DefaultNumber", "Bool", "Fixed"]) {
+  const Probe = reserved.getComponentByType(name);
+  reserved.addComponent(rawTypeWorld, Probe, rawTypeEntity);
+  const column = rawTypeWorld(Probe).store.type;
+  const before = show(column[rawTypeEntity]);
+  if (name === "Fixed") column[rawTypeEntity].set([77, 78]);
+  else column[rawTypeEntity] = 77;
+  const loaded = [reserved.SerialMode.JSON, reserved.SerialMode.BINARY].map((mode) => {
+    const payload = reserved.serializeWorld(mode, rawTypeWorld);
+    return show(reserved.deserializeWorld(payload, reserved.createWorld(4))(Probe).store.type[rawTypeEntity]);
+  });
+  reserved.removeComponent(rawTypeWorld, Probe, rawTypeEntity);
+  reserved.addComponent(rawTypeWorld, Probe, rawTypeEntity);
+  result.reserved[name].push(before, ...loaded, show(column[rawTypeEntity]));
+}
+
 const pair = { second: -0, 1: "first", ["__proto__"]: true };
 const graph = [
   pair,

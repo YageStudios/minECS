@@ -80,7 +80,8 @@ impl Store {
         if eid as usize >= self.capacity {
             return Err("minECS - entity does not exist in the world.".into());
         }
-        if self.is_tag() {
+        // A required dynamic "type" can reject input despite owning no column.
+        if self.is_tag() && !schema.needs_full_validation() {
             return Ok(None);
         }
         if self.layout.is_some() {
@@ -120,7 +121,10 @@ impl Store {
             }
         }
         if let Some(input) = input {
-            for (field, column) in schema.fields.iter().zip(&mut self.columns) {
+            for (i, (field, column)) in schema.fields.iter().zip(&mut self.columns).enumerate() {
+                if schema.is_type_column(i) {
+                    continue;
+                }
                 if let Some(value) = input.get(&field.name) {
                     if column.is_fixed() && value == Value::Undefined {
                         continue;

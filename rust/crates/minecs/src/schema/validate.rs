@@ -1,4 +1,4 @@
-use super::{Field, FieldType, Schema};
+use super::{Field, FieldType, Schema, TypeProperty};
 use crate::{Node, Result, Value};
 
 impl FieldType {
@@ -79,7 +79,7 @@ impl Schema {
         let Node::Object(entries) = &*object.read() else {
             return false;
         };
-        self.unbound_requirements == 0
+        !self.needs_full_validation()
             && entries.len() == self.fields.len()
             && entries
                 .iter()
@@ -99,7 +99,7 @@ impl Schema {
     /// `schema.validate` with Ajv's useDefaults. Component insertion prepares
     /// array overrides and projections before invoking this method.
     pub fn validate(&self, value: &Value) -> Result<()> {
-        if self.is_component && self.fields.is_empty() {
+        if self.is_tag() {
             return Ok(());
         }
         let Value::Object(object) = value else {
@@ -131,6 +131,12 @@ impl Schema {
                         error = Some(format!("missing required key {}", field.name));
                     }
                 }
+                // @Component appends "string" to the declared type union.
+                // An enum constraint continues to apply to every alternative.
+                Some(Value::String(_) | Value::Wtf16(_))
+                    if self.is_component
+                        && field.name == "type"
+                        && !matches!(field.kind, FieldType::Enum(_)) => {}
                 Some(v) if !field.accepts(&v) => {
                     error = Some(format!("invalid value for {}", field.name));
                 }
@@ -140,7 +146,9 @@ impl Schema {
         if let Node::Object(entries) = &*object.read() {
             for (key, value) in entries {
                 if key == "type" && self.is_component {
-                    if !matches!(value, Value::Undefined | Value::String(_) | Value::Wtf16(_)) {
+                    if self.type_property == TypeProperty::Implicit
+                        && !matches!(value, Value::Undefined | Value::String(_) | Value::Wtf16(_))
+                    {
                         error = Some("type must be string".into());
                     }
                 } else if self.field_index(key).is_none() {
@@ -159,7 +167,14 @@ impl Schema {
         Some(
             self.fields
                 .iter()
-                .map(|field| probe.get(&field.name))
+                .enumerate()
+                .map(|(i, field)| {
+                    if self.is_type_column(i) {
+                        None
+                    } else {
+                        probe.get(&field.name)
+                    }
+                })
                 .collect(),
         )
     }
@@ -183,6 +198,9 @@ impl Schema {
         // Typed arrays are not JS Arrays. Convert only at the boundary of
         // array schemas, without replacing the caller's original typed value.
         for field in &self.fields {
+            if self.is_component && field.name == "type" {
+                continue;
+            }
             let Some(Value::Object(object)) = output.get(&field.name) else {
                 continue;
             };

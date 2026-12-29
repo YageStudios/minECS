@@ -237,6 +237,15 @@ impl Field {
     }
 }
 
+// Component.createStore skips a dynamic "type" property, but its validator
+// still processes it in declaration order. Typed "type" columns stay physical.
+#[derive(Clone, Debug, PartialEq)]
+enum TypeProperty {
+    Implicit,
+    Column,
+    Dynamic { position: usize, field: Box<Field> },
+}
+
 /// The equivalent of a decorated class definition. `fields` is in wire
 /// column order, typed columns first then dynamic columns. Nested defaults
 /// are still applied in property declaration order.
@@ -251,6 +260,7 @@ pub struct Schema {
     /// Column order, with typed fields before dynamic values. Modify via `add_field`.
     pub fields: Vec<Field>,
     declaration_order: Vec<usize>,
+    type_property: TypeProperty,
     // AJV's required list is independent of properties and keeps decorator
     // insertion order, even for integer names and keys with no matching field.
     required_keys: Vec<String>,
@@ -266,6 +276,7 @@ impl Schema {
             is_component: true,
             fields: Vec::new(),
             declaration_order: Vec::new(),
+            type_property: TypeProperty::Implicit,
             required_keys: Vec::new(),
             unbound_requirements: 0,
         }
@@ -274,7 +285,31 @@ impl Schema {
     /// A nested class with property decorators and no @Component decorator.
     pub fn plain(mut self) -> Self {
         self.is_component = false;
+        if let TypeProperty::Dynamic { position, field } =
+            std::mem::replace(&mut self.type_property, TypeProperty::Implicit)
+        {
+            // A plain nested class has no reserved property. Restore its
+            // position among the other dynamic keys, after typed columns.
+            let later = self.declaration_order[position..]
+                .iter()
+                .filter(|&&i| self.fields[i].kind.numeric().is_none())
+                .count();
+            self.insert_column(*field, position, self.fields.len() - later);
+        }
         self
+    }
+
+    pub(crate) fn is_tag(&self) -> bool {
+        self.is_component && self.fields.is_empty() && self.type_property == TypeProperty::Implicit
+    }
+
+    pub(crate) fn needs_full_validation(&self) -> bool {
+        self.unbound_requirements > 0 || self.type_property != TypeProperty::Implicit
+    }
+
+    pub(crate) fn is_type_column(&self, field: usize) -> bool {
+        self.type_property == TypeProperty::Column
+            && self.fields.get(field).is_some_and(|f| f.name == "type")
     }
 
     /// Attach the decorator's numeric category without changing registration order.
@@ -323,14 +358,25 @@ impl Schema {
         self.required_keys.push(name.to_owned());
         if let Some(i) = self.field_index(name) {
             self.fields[i].required = true;
-        } else {
-            self.unbound_requirements += 1;
+            return;
         }
+        if name == "type" {
+            if let TypeProperty::Dynamic { field, .. } = &mut self.type_property {
+                field.required = true;
+                return;
+            }
+        }
+        self.unbound_requirements += 1;
     }
 
     fn insert_property(&mut self, mut field: Field) {
         field.required = self.required_keys.contains(&field.name);
         let previous = self.field_index(&field.name);
+        let reserved = self.is_component && field.name == "type";
+        let dynamic_position = match self.type_property {
+            TypeProperty::Dynamic { position, .. } if reserved => Some(position),
+            _ => None,
+        };
         if let Some(i) = previous {
             // Two different source properties such as _v and __v may apply
             // @nullable and @type, respectively, to the same literal key.
@@ -350,7 +396,7 @@ impl Schema {
                 *old = field;
                 return;
             }
-        } else if field.required {
+        } else if field.required && dynamic_position.is_none() {
             self.unbound_requirements -= 1;
         }
         let position = previous.map(|old| {
@@ -378,10 +424,29 @@ impl Schema {
                 old_typed
             }
         });
-        let at = position.unwrap_or_else(|| {
+        let at = position.or(dynamic_position).unwrap_or_else(|| {
             self.declaration_order
                 .partition_point(|&i| index_key(&self.fields[i].name).unwrap_or(usize::MAX) <= key)
         });
+        if reserved {
+            if !typed {
+                self.type_property = TypeProperty::Dynamic {
+                    position: at,
+                    field: Box::new(field),
+                };
+                return;
+            }
+            self.type_property = TypeProperty::Column;
+        } else if position.is_none() && key != usize::MAX {
+            // Integer keys are always enumerated before the string "type".
+            if let TypeProperty::Dynamic { position, .. } = &mut self.type_property {
+                *position += 1;
+            }
+        }
+        self.insert_column(field, at, slot);
+    }
+
+    fn insert_column(&mut self, field: Field, at: usize, slot: usize) {
         for index in &mut self.declaration_order {
             if *index >= slot {
                 *index += 1;
@@ -391,14 +456,25 @@ impl Schema {
         self.fields.insert(slot, field);
     }
 
-    /// Resolve a property name to its physical column index.
+    /// Resolve a property name to its physical column index. The accessor's
+    /// read-only `type` property usually has no backing column.
     pub fn field_index(&self, name: &str) -> Option<usize> {
         self.fields.iter().position(|field| field.name == name)
     }
 
     /// Visit properties in JS enumeration order before storage grouping.
     pub fn declared_fields(&self) -> impl Iterator<Item = &Field> {
-        self.declaration_order.iter().map(|&i| &self.fields[i])
+        let (at, extra) = match &self.type_property {
+            TypeProperty::Dynamic { position, field } => (*position, Some(field.as_ref())),
+            _ => (self.declaration_order.len(), None),
+        };
+        let (before, after) = self.declaration_order.split_at(at);
+        let column = |&i: &usize| &self.fields[i];
+        before
+            .iter()
+            .map(column)
+            .chain(extra)
+            .chain(after.iter().map(column))
     }
 
     /// Visit entity reference and reference-array property names in declaration order.
