@@ -72,17 +72,16 @@ fn decode_inner(input: &Json, seen: &mut Vec<Object>) -> Result<Value> {
             Node::Typed(TypedArray::from_values(kind, &values)?)
         }
         Some("date") => Node::Date(child(&input["ms"])?.to_number()?),
-        Some("object") => Node::Object(
-            items("entries")?
-                .iter()
-                .map(|pair| {
-                    Ok((
-                        pair[0].as_str().ok_or("expected property name")?.into(),
-                        child(&pair[1])?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        ),
+        Some("object") => {
+            // Repeated definitions retain the first key position and the
+            // last value. Decode every entry to preserve graph numbering.
+            let value = Value::Object(object);
+            for pair in items("entries")? {
+                let name = pair[0].as_str().ok_or("expected property name")?;
+                value.set(name, child(&pair[1])?)?;
+            }
+            return Ok(value);
+        }
         Some(other) => return Err(format!("unknown tagged value {other}")),
         None => match input {
             Json::Array(arr) => Node::Array(arr.iter().map(child).collect::<Result<_>>()?),

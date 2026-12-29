@@ -462,6 +462,25 @@ impl Schema {
         self.fields.iter().position(|field| field.name == name)
     }
 
+    /// Physical column indices in JavaScript `Object.keys(store)` order.
+    /// Integer keys precede ordinary names even if a dynamic column was
+    /// appended after every typed column in the physical and wire layouts.
+    pub fn store_indices(&self) -> impl Iterator<Item = usize> {
+        let indexed = self
+            .declaration_order
+            .iter()
+            .take_while(|&&i| index_key(&self.fields[i].name).is_some())
+            .count();
+        self.declaration_order[..indexed].iter().copied().chain(
+            (0..self.fields.len())
+                .filter(move |&i| indexed == 0 || index_key(&self.fields[i].name).is_none()),
+        )
+    }
+
+    pub(crate) fn declared_columns(&self) -> &[usize] {
+        &self.declaration_order
+    }
+
     /// Visit properties in JS enumeration order before storage grouping.
     pub fn declared_fields(&self) -> impl Iterator<Item = &Field> {
         let (at, extra) = match &self.type_property {

@@ -1,0 +1,32 @@
+[
+  {"op":"registerComponent","name":"Scalar","fields":{
+    "2":"uint8","10":"float32","x":"int8","active":"boolean","01":"string","4294967295":"string",
+    "position_歩行速度_🚀_value":{"type":"string","default":"missing"}
+  }},
+  {"op":"registerComponent","name":"Nested","fields":{"child":"object"}},
+  {"op":"createWorld","size":3},
+  {"op":"addEntity","as":"a"},
+  {"op":"addEntity","as":"b"},
+  {"op":"addEntity","as":"c"},
+  {"op":"addComponent","entity":"a","component":"Scalar","data":{"$":"utf16","units":[55296]}},
+  {"op":"addComponent","entity":"a","component":"Scalar","data":[{"$":"hole"},{"$":"hole"}]},
+  {"op":"snapshot","entity":"a","component":"Scalar"},
+  {"op":"removeComponent","entity":"a","component":"Scalar"},
+  {"op":"addComponent","entity":"a","component":"Scalar","data":{"2":258,"10":0.1,"x":258,"active":false,"01":"one","4294967295":"max","position_歩行速度_🚀_value":"北"}},
+  {"op":"addComponent","entity":"b","component":"Scalar","data":{"$":"object","entries":[
+    ["10",3.25],["x","wrong"],["2",255],["active",true],["01","one"],["x",255],["4294967295","initial"],
+    ["position_歩行速度_🚀_value","西"],["2",258],["x",257],["4294967295","final"]
+  ]}},
+  {"op":"addComponent","entity":"c","component":"Scalar","data":{"$":"object","entries":[["x",17],["x","wrong"]]}},
+  {"op":"addComponent","entity":"c","component":"Scalar","data":{"active":true,"x":9,"10":0.3333333333333333,"2":-1,"4294967295":"end","01":"last"}},
+  {"op":"addComponent","entity":"c","component":"Nested","data":{"child":{"$":"object","entries":[
+    ["text","before"],["5","fifth"],["text","after"],["2","second"],["05","string"]
+  ]}}},
+  {"op":"snapshot"},
+  {"op":"serializeWorld","mode":"jsonText","as":"asText"},
+  {"op":"deserializeWorld","world":"peer","from":"asText"},
+  {"op":"serializeWorld","as":"bytes"},
+  {"op":"serializeWorld","world":"peer","as":"fromText","sameAs":"bytes"},
+  {"op":"deserializeWorld","world":"peer","from":"bytes"},
+  {"op":"snapshot","world":"peer"}
+]

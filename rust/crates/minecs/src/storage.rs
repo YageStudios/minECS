@@ -138,11 +138,12 @@ impl Store {
             }
         }
         if let Prepared::Overrides(input) = input {
-            for (i, (field, column)) in schema.fields.iter().zip(&mut self.columns).enumerate() {
+            for i in schema.store_indices() {
                 if schema.is_type_column(i) {
                     continue;
                 }
-                if let Some(value) = input.get(&field.name) {
+                let column = &mut self.columns[i];
+                if let Some(value) = input.get(&schema.fields[i].name) {
                     if column.is_fixed() && value == Value::Undefined {
                         continue;
                     }
@@ -150,8 +151,11 @@ impl Store {
                 }
             }
         } else if let Some(defaults) = &self.defaults {
-            for (column, value) in self.columns.iter_mut().zip(defaults) {
-                if let Some(value) = value {
+            // The default probe enumerates schema keys, not the grouped
+            // columns. A throwing fixed-array store exposes earlier writes.
+            for &i in schema.declared_columns() {
+                if let Some(value) = &defaults[i] {
+                    let column = &mut self.columns[i];
                     let value = if column.is_fixed() {
                         value.clone()
                     } else {

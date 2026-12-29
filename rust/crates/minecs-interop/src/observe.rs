@@ -12,7 +12,8 @@ pub fn observe(world: &World) -> Result<Json> {
             .collect::<Vec<_>>();
         let mut values = Map::new();
         let schema = world.schema(cid);
-        for (field, key) in schema.fields.iter().enumerate() {
+        for field in schema.store_indices() {
+            let key = &schema.fields[field];
             let mut entries = Vec::new();
             let column = &world.component(cid)?.store.columns[field];
             for eid in 0..world.entity_cursor() {

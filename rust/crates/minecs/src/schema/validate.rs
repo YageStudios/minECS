@@ -2,6 +2,16 @@ use super::{Field, FieldType, Schema, TypeProperty};
 use crate::{Node, Result, Value};
 
 impl FieldType {
+    fn accepts_each<'a>(&self, items: impl Iterator<Item = &'a Value>) -> bool {
+        // Ajv visits later siblings after an error. Their nested defaults
+        // are visible on the caller's object even when insertion fails.
+        let mut valid = true;
+        for value in items {
+            valid &= self.accepts(value);
+        }
+        valid
+    }
+
     fn accepts(&self, value: &Value) -> bool {
         match self {
             Self::Any => true,
@@ -17,7 +27,7 @@ impl FieldType {
                 let Node::Array(items) = &*array.read() else {
                     return false;
                 };
-                items.iter().all(|value| item.accepts(value))
+                item.accepts_each(items.iter())
             }
             Self::Nested(schema) => schema.validate(value).is_ok(),
             Self::Map(item) => {
@@ -26,7 +36,7 @@ impl FieldType {
                 };
                 match &*object.read() {
                     Node::Array(_) => false,
-                    Node::Object(fields) => fields.iter().all(|(_, v)| item.accepts(v)),
+                    Node::Object(fields) => item.accepts_each(fields.iter().map(|(_, v)| v)),
                     Node::Typed(items) => (0..items.len()).all(|i| item.accepts(&items.get(i))),
                     // Map and Set have no enumerable string properties.
                     _ => true,
@@ -196,11 +206,14 @@ impl Schema {
         let entries = match input {
             Value::Object(object) => match &*object.read() {
                 Node::Object(fields) if !fields.is_empty() => fields.len(),
-                Node::Array(v) if !v.is_empty() => return Ok(Some(input.clone())),
+                Node::Array(v) if v.iter().any(|item| !matches!(item, Value::Hole)) => {
+                    return Ok(Some(input.clone()));
+                }
                 Node::Typed(v) if !v.is_empty() => return Ok(Some(input.clone())),
                 _ => 0,
             },
             Value::String(s) if !s.is_empty() => return Ok(Some(input.clone())),
+            Value::Wtf16(units) if !units.is_empty() => return Ok(Some(input.clone())),
             _ => 0,
         };
         if entries == 0 {
@@ -210,7 +223,8 @@ impl Schema {
         let mut output = input.clone();
         // Typed arrays are not JS Arrays. Convert only at the boundary of
         // array schemas, without replacing the caller's original typed value.
-        for field in &self.fields {
+        for i in self.store_indices() {
+            let field = &self.fields[i];
             if self.is_component && field.name == "type" {
                 continue;
             }
