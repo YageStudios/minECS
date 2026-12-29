@@ -73,7 +73,20 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
 - [x] Exercise independent generated and dynamic streams after every action.
   Check both against a snapshot-only world, a restored copy and a delta peer.
   Fail on unexpected errors even if both implementations agree.
-- [ ] Repeat the paired release benchmarks and final matrix after these checks.
+- [x] Require generated bindings for known numeric rows and compare emitted
+  narrow accessors on equal and distinct entity ids.
+- [x] Check typed-array projection restarts against the TypeScript probe,
+  including alias writes to missing keys after copying.
+- [x] Compare caller-held lists, fixed arrays and nested objects after
+  mutations from either side and after in-place snapshot restoration.
+- [x] Skip unpopulated pages on full sends. Verify every prefix of a
+  sparsely populated column, including partial pages and cleared slots.
+- [x] Exercise shuffled eight-field rows throughout the simulation, including
+  defaults written before errors and numeric keys across column groups.
+- [x] Check receiver bytes before and after applying the four-million-entity
+  delta in all four directions, including a reused Rust receiver.
+- [x] Repeat the [paired release benchmarks](rust/OPTIMIZATIONS.md) and
+  full validation matrix after integration.
 
 ## Verification
 
@@ -110,6 +123,8 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
   renderers and missing component errors on live ids.
 - [x] Re-run the complete matrix and recheck all 26 saved development
   failures individually, including the original negative-zero simulation.
+- [x] Recheck four more failures in the alias, input effect, property key and
+  property ordering traces after correcting validation and projection.
 - [x] Verify the distributable patch in both directions at `01dec01` and
   compare the applied tree with the committed files and executable bits.
 
@@ -149,8 +164,11 @@ npm run test:stress:rust
 NODE_OPTIONS=--max-old-space-size=8192 npm run stress
 npm run test:stress:parity
 npm run bench:compare
+npm run bench:profiles
 ```
 
+The optional Linux comparison `bench:profiles` requires the incremental Git
+history and CPU affinity tools described in [BENCHMARKS.md](BENCHMARKS.md).
 The stress tests require several GiB of memory. Use
 `MINECS_STRESS_N=4096 npm run test:stress:parity` for a smaller exchange.
 The original Vitest benchmarks write their own text files in the root.
@@ -173,7 +191,7 @@ rustup target add wasm32-unknown-unknown
 )
 npm run test:wasm
 npm run test:coverage:rust
-npm run test:ts -- --coverage --coverage.include='src/**/*.ts'
+npm run test:coverage:ts
 ```
 
 Regenerate only from the source of truth, then review the diff. Native
@@ -188,8 +206,9 @@ git diff --exit-code -- parity/reference parity/reports/characterization.json ru
 
 ## Verification record
 
-Run locally on Linux x86-64, Node 26.15.1, rustc 1.97.0, runtime revision
-`6ba85e3`. The baseline [test inventory](parity/reports/baseline.json)
+Run locally on Linux x86-64, Node 26.15.1, rustc 1.97.0, validation revision
+`0931c37`. The runtime and generated bindings match the paired benchmark
+revision `5af11cd`. The baseline [test inventory](parity/reports/baseline.json)
 includes every expanded test name. The [suite map](parity/reports/test-map.md)
 records the corresponding native tests, benchmarks, fixtures and
 language-specific adaptations. Counts differ because many native tests
@@ -198,19 +217,22 @@ loop over modes, component kinds, capacities and seeds.
 | Check | Result |
 | --- | --- |
 | Clean npm install, build, TypeScript type check | Passed. The original 829 enabled cases passed again. The skipped stress case passed separately at 4,000,000 entities. |
-| Rust workspace | 250 passed in debug and 250 in release, including doc tests. The five opt-in profiles also passed in release. |
-| Coverage | TypeScript `src/` lines 97.14%. Rust LLVM lines 97.53% runtime, 94.29% generator, 88.08% replay adapter, 96.21% combined. CI checks the 80% floor separately per crate. |
+| Rust workspace | 262 passed in debug and 262 in release, including doc tests. All seven opt-in tests also passed in release. |
+| Coverage | TypeScript `src/` lines 97.14%. Rust LLVM lines 97.53% runtime, 94.29% generator, 91.50% replay adapter, 96.59% combined. CI checks the 80% floor for TypeScript and separately for each Rust crate. |
 | Static checks | Rust formatting, Clippy with warnings denied, rustdoc with warnings denied, strict harness lint and type checking passed. See the original lint issue above. |
 | Handwritten and generated examples | Passed natively and as `wasm32-unknown-unknown` programs with zero host imports. Regeneration left the bindings unchanged. |
-| Fixtures | 37 checked-in traces with 1,226 operations. Tests compare the live TypeScript reference, captured output and Rust results. |
-| Default parity | 2,130 operations, 42 traces, 168 cross-loads each way. |
+| Fixtures | 45 checked-in traces with 1,470 operations. Tests compare the live TypeScript reference, captured output and Rust results. |
+| Default parity | 2,945 operations, 51 traces, 306 cross-loads each way. |
 | Random replay and reproduction | 12,114 operations in 16 traces, 970 cross-loads each way. Seed 0 alone reproduced 750 operations and 73 cross-loads each way. |
 | Legacy migration | 31 operations, five cross-loads each way. Verified the tagged 0.2.4 producer, incremental packets, hash and rejection of v6 by the legacy reader. |
 | Stress exchange | Full 184,055,096 bytes, delta 71,994,204 bytes, restored 184,045,096 bytes, identical in all four directions. See [record](parity/reports/stress-exchange.txt). |
-| Extended replay | 82,989 operations, 110 traces, 4,327 cross-loads each way. Includes 64 random traces, eight three-world traces and a 25,000-frame simulation. |
+| Extended replay | 88,914 operations, 119 traces, 5,487 cross-loads each way. Includes 64 random traces, eight three-world traces, 256 lockstep ticks and a 25,000-frame simulation. |
+| Per-action checks | 2,048 ticks, 42,201 operations, 8,438 cross-loads each way. Dynamic and generated paths, full snapshots, incremental sends and restored worlds compared after every action. |
 | High-density dynamic storage | Sparse, dense, cleared and reused storage with 65,537 slots passed 34 observations and five transfers each way. |
 | Seeded lockstep suites | 500 seeds in both the TypeScript fuzz suite (8 cases) and Rust reference suite (30 cases including the fuzz tests). |
-| Long replay | Seed 1,856, 256 random traces, 16 three-world traces and 100,000 frames. Passed 541,019 operations and 33,136 cross-loads each way. |
+| Long replay | Seed 2,112, 256 random traces, 16 three-world traces and 100,000 frames. Passed 540,413 operations and 32,938 cross-loads each way. |
+| Larger replay | Seed 2,368, 1,024 random traces, 32 three-world traces, 4,096 lockstep ticks and a 200,000-frame simulation. Passed 732,356 operations and 51,511 cross-loads each way. |
+| Benchmarks | Nine samples after five warmups on each of nine workloads and scales. All 81 measured packet length and checksum comparisons passed on each build. Paired profiling used six pairs for 50,000 entities and eight for four million. |
 | Packaging | npm dry run retained both JS and declaration outputs and excluded native sources and test reports. |
 
 The patch and incremental Git bundle are alternative delivery formats.
@@ -218,13 +240,14 @@ Both use base commit `01dec01fc56e2d57162de881b36288f13ec05bb7`.
 The patch applies the final tree. The bundle also retains the intermediate
 commits used in the [benchmark comparisons](BENCHMARKS.md).
 
-To repeat the long replay or the larger run used during development, run
-these commands. The second also passed on the preceding build with
-648,667 operations and 34,693 cross-loads each way.
+Reproduce the two long runs with the commands below. Each operation checks
+observable state. In the larger replay the lockstep portion alone checked
+83,941 operations with 16,786 cross-loads each way. The separate 200,000-frame
+simulation checks state at every step and exchanges periodic packets.
 
 ```sh
-node parity/run.mjs --extended --seed 1856 --random 256 --steps 1000 --multi-world 16 --frames 100000
-node parity/run.mjs --extended --seed 832 --random 1024 --steps 250 --multi-world 32 --frames 200000
+node parity/run.mjs --extended --seed 2112 --random 256 --steps 1000 --multi-world 16 --frames 100000
+node parity/run.mjs --extended --seed 2368 --random 1024 --steps 250 --multi-world 32 --frames 200000 --lockstep 4096
 ```
 
 ## Integration boundaries

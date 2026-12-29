@@ -85,7 +85,14 @@ Patches apply to a private copy of the previous received lists. Local sorting an
 3. Each column has a `u16` physical column number and a `u32` number of entries. An entry starts with `I(id)` and the value encoding below.
 4. The optional shape table follows all values.
 
-Columns follow the transmitted component order, then physical field order within each component. A tag consumes one column number but emits no value. Masks and stored values are independent. A full scan visits every slot below the cursor, including removed and disabled data. Zero masks, positive numeric zero and undefined dynamic values are implicit. This retains data for a later `add_component(..., false)`. A full load starts with cleared stores.
+Columns follow the transmitted component order, then physical field order within each component. A tag consumes one column number but emits no value. Masks and stored values are independent. A full scan covers the slots below the cursor, including removed and disabled data. Zero masks, positive numeric zero and undefined dynamic values are implicit. This retains data for a later `add_component(..., false)`. A full load starts with cleared indexed storage.
+
+Snapshots and a serializer's first baseline skip untouched dynamic pages.
+The writer [visits page indices in ascending order](crates/minecs/src/storage/column/dynamic.rs)
+to preserve object numbering and residual rows even when a higher id was
+written first. Later resyncs can require explicit undefined values for
+previously populated slots. They use the full candidate scan. See
+[page order and resync](../parity/fixtures/dynamic-page-order.json).
 
 | Storage | Per-entry encoding |
 | --- | --- |

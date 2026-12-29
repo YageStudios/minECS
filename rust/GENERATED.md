@@ -14,6 +14,7 @@ cargo run --locked --manifest-path rust/Cargo.toml -p minecs --example generated
 cargo test --locked --manifest-path rust/Cargo.toml -p minecs-codegen
 node parity/run.mjs --fixture parity/fixtures/movement.json
 node parity/run.mjs --fixture parity/fixtures/numeric-add.json
+npm run test:parity:lockstep
 node rust/wasm.mjs
 ```
 
@@ -133,7 +134,8 @@ row. Use `add_value` when the source omits properties.
 | Input | Generated path |
 | --- | --- |
 | Complete numeric row | `add` passes a stack array to `World::add_numbers` in physical column order. Numeric required, nullable and defaulted fields accept complete numeric inputs. |
-| Complete numeric property bag | `add_value` uses the same constructor when reset is enabled and the bag contains exactly the expected keys, each holding a number. |
+| Complete numeric property bag | `add_value` uses the same constructor for a live entity with a registered, absent component when reset is enabled. It checks the exact key set and numeric values, independent of input order. |
+| Invalid entity, unregistered store or duplicate addition | `add_value` delegates to `add_component` before inspecting the bag. This preserves the exception, late registration or no-op even when the input is already mutably borrowed. |
 | Missing, extra, null, undefined or incompatible value | Pass the original bag to `World::add_component`. This preserves validation errors and any defaults written into the caller's object. |
 | Mixed fields, reserved keys, an unbound requirement or a tag | Use the general path for validation and assignment. |
 | `reset = false` | `add_value` preserves the flag, including untouched columns in a reused slot. |
@@ -143,7 +145,9 @@ exists at the call site and must be inspected before selecting a path.
 All input borrows end before lifecycle callbacks run. The
 [numeric trace](../parity/fixtures/numeric-add.json) compares generated and
 ordinary paths, including callback mutations, precision boundaries, component
-removal, recycling and cross-language packets.
+removal, recycling and cross-language packets. The [lockstep replay](../parity/generators/lockstep.mjs)
+compares the caller's input after each attempted insertion and sends a
+delta from each path after every action, including each simulation step.
 
 ## Systems
 

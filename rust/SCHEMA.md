@@ -99,13 +99,28 @@ Out-of-range accessor reads of typed fields return undefined, or false for a boo
 
 ## Validated input and property names
 
-When a property bag supplies every scalar in physical order, validation can
-lend that ordered list directly to the store. All keys and logical values
-must match before any write. The store then replaces every column once and
-drops the input borrow before lifecycle hooks run. Unordered keys, defaults,
-null, undefined, fixed arrays, graph projections and explicit `type` keys
-use the ordinary validation and initialization rules. The earlier reset
-and partial-write semantics apply on this path.
+Complete scalar bags in physical order lend their entries directly to the store.
+For [shuffled rows](../parity/fixtures/rotated-row.json) with up to eight fields,
+the runtime records one input index per column on the stack. It checks every
+name and logical value before writing and never sorts the caller's object.
+A partial bag can qualify after validation writes its missing defaults. Both
+paths release their input borrow before lifecycle hooks. Wider shuffled rows,
+nulls, fixed arrays and explicit `type` keys use the general path.
+
+Three orders matter. Physical columns group typed fields before dynamic ones.
+Explicit overrides visit `Schema::store_indices()`, including leading numeric
+keys across both groups. Empty overrides use the validated default object's
+declaration order. A [throwing fixed array](../parity/fixtures/override-order.json)
+can expose the difference. Validation visits later siblings after an error,
+so the [original override object](../parity/fixtures/override-effects.json)
+can still receive nested defaults even when component membership stays clear.
+
+When an array field receives a typed array, the shallow copy starts processing
+at the first store key. A previous projection can therefore project a second
+time or supply another typed array. A callback that adds a missing key to the
+original can affect a later key on the copy. The copy's existing keys win,
+including explicit undefined. Compare the [TypeScript probe](../parity/override-projection.mjs)
+and [native checks](crates/minecs/tests/overrides.rs).
 
 Use `Value::object` with borrowed or owned strings. In low-level
 `Node::Object` entries a `PropertyName` stores short UTF-8 names inline

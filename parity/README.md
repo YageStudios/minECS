@@ -4,8 +4,10 @@ Run these commands from the repository root with the npm dependencies and stable
 
 | Command | Work |
 | --- | --- |
-| `node parity/run.mjs` | All recorded fixtures, four seeds of 100 decisions and one three-world trace of 25 decisions |
-| `node parity/run.mjs --extended` | Release build, all fixtures, 64 seeds of 500 decisions, eight three-world seeds of 200 decisions and a 25,000-frame simulation |
+| `node parity/run.mjs` | All recorded fixtures, four seeds of 100 decisions, a three-world trace of 25 decisions and four ticks with packet checks after every action |
+| `node parity/run.mjs --extended` | Release build, all fixtures, 64 seeds of 500 decisions, eight three-world seeds of 200 decisions, 256 ticks with per-action packet checks and a 25,000-frame simulation |
+| `npm run test:parity:lockstep` | Replay 2,048 ticks with full and incremental byte comparisons after every action |
+| `node parity/run.mjs --extended --seed 3 --lockstep 32` | Reproduce a per-action packet replay by seed and tick count |
 | `node parity/run.mjs --seed 3 --steps 500` | Reproduce one randomized trace |
 | `node parity/run.mjs --seed 32 --random 16 --steps 400` | Run seeds 32 through 47 |
 | `node parity/run.mjs --multi-world 1 --seed 3 --steps 200` | Replay one three-world trace with 100 component types |
@@ -13,7 +15,7 @@ Run these commands from the repository root with the npm dependencies and stable
 | `node parity/run.mjs --fixture parity/fixtures/movement.json` | Compare one operation array against the live reference |
 | `node parity/run.mjs --extended --fixture "$(node parity/generators/dynamic-density.mjs 65537)"` | Replay a sparse-to-dense dynamic column with a live entity at ID 65,536. Use 257 slots for a short run. |
 | `node parity/run.mjs --record` | Regenerate every checked-in recording directly from TypeScript |
-| `MINECS_STRESS_N=4096 npm run test:stress:parity` | Exchange full packets and a delta in both directions, then compare every byte of both restored snapshots. Omit the size override for four million entities. |
+| `MINECS_STRESS_N=4096 npm run test:stress:parity` | Compare the receivers' baseline and post-delta snapshots byte for byte in all four directions. Rust also reloads the TypeScript baseline in place. Omit the size override for four million entities. |
 | `node parity/check-harness.mjs` | Check isolation, recordings, special numbers, comparison and reduction |
 | `npx tsc -p parity/tsconfig.json` | Type-check the TypeScript adapter |
 | `cargo test --manifest-path rust/Cargo.toml -p minecs-interop` | Replay recorded traces with native and injected payloads, offline from Node |
@@ -21,6 +23,8 @@ Run these commands from the repository root with the npm dependencies and stable
 A decision can expand to several operations. For example, a delta transfer emits one generation and one application. The long simulation uses the same numeric component handles and system registration as the generated example. It compares the host and replica state hashes after every transfer and checks the final serialized bytes. Wall-clock durations depend on the machine. Timing comparisons use the order, names and call counts of systems.
 
 The [three-world generator](generators/multi-world.mjs) runs the same inputs on a host and a client that also draws. A third world follows the host by snapshot and deltas. It exercises four bitmask generations, integer-like and non-ASCII names, reversed query arguments, callback mutations, ID reuse, fixed arrays and timing instrumentation. The generator checks all three hashes periodically and compares final bytes. The [query-order fixture](fixtures/query-order-worlds.json) records how the first definition of a query in one world fixes its generation order in another.
+
+The [per-action replay](generators/lockstep.mjs) compares the dynamic and generated insertion paths with a third world devoted to full snapshots. Saving the live sender for every check would mark its active streams for resend and prevent ordinary list patches. Each action is applied to all three worlds. The harness compares their state, snapshots the third, and emits and compares packets from both streams. A fourth world follows the incremental stream. A fifth reloads each snapshot. Both must serialize back to the exact snapshot bytes. The second pass exchanges both packet types between languages. This includes duplicate and invalid additions, negative zero, slot 16 on a partial page, stale query membership and recycling.
 
 ## What is checked
 
@@ -36,6 +40,10 @@ The observation includes every live world's size, frame, cursor, entity and free
 ## Operation format
 
 A trace is a JSON array. World names default to `main`. The `as` of `addEntity` binds the actual id for later use in any world. A stale symbol still refers to the same slot after reuse. Numeric IDs are accepted too.
+
+Generated traces require `expectError: null` for success or a specific exception message for an intentional failure. A `matchWorlds` list compares the operation's target with each named world after execution. For additions, `captureInput: true` records the supplied object's final graph under `input`, including changes made before an exception. See [validation side effects](fixtures/override-effects.json) and [out-of-order columns](fixtures/rotated-row.json).
+
+Use `retainInput` to save the original argument by name. The [alias trace](fixtures/input-aliases.json) checks changes from both sides of a shared object, the private copy of a fixed array and the loss of aliasing after reload. The [projection probe](override-projection.mjs) exercises callbacks that cannot be expressed in JSON. Its [native counterparts](../rust/crates/minecs/tests/overrides.rs) check the same events and side effects.
 
 ```json
 [
@@ -61,7 +69,8 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `nullableTypedColumns` | List typed columns for which Yage rejects nullable metadata. |
 | `createWorld`, `deleteWorld` | Creation accepts optional `size`, `components`, `systems`. |
 | `addEntity`, `removeEntity`, `entityExists` | Creation accepts `as`. Other operations use `entity`. |
-| `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data` and `reset`. |
+| `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data`, `reset`, `generated`, `requireBinding`, `captureInput` and `retainInput`. |
+| `getInput`, `setInputIndex` | Read the object saved as `input`, or assign `value` to a nested `field` and `index`. |
 | `get`, `getIndex`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed operations take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
 | `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
 | `setFrame` | Set the world frame to `value`, including fractional or [exceptional numbers](fixtures/frame-boundaries.json). |
@@ -72,6 +81,8 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `createDeltaSerializer`, `generateDelta`, `resetDelta`, `applyDelta` | Create `as` a name. Generate or reset by `serializer` name. Save each generation `as` a payload, optionally using `view: true`. Deserialize the first payload. Apply later deltas using `from`. |
 
 The [movement fixture](fixtures/movement.json) selects the [decorated TypeScript classes](typescript/movement.ts) and [generated-style Rust descriptors and typed handles](../rust/crates/minecs-interop/src/generated.rs). Reads precede writes, so both same-entity and distinct-entity sums work without simultaneous mutable references. The [Rust generator](../rust/GENERATED.md) emits typed constructors and accessors from the runtime schemas. The shared movement system body is handwritten in the form a compiler can emit.
+
+In the lockstep replay, `requireBinding: true` rules out a silent dynamic fallback when the expected numeric layout is missing. An incomplete input to a bound constructor still requires general validation. The `generated: true` sums use emitted getters and setters for `Packed` and `Precise`. The replay also shuffles mixed-field rows, including integer keys, explicit undefined, missing properties and errors that still write defaults.
 
 The [numeric insertion fixture](fixtures/numeric-add.json) adds complete `x`, `y` rows with `generated: true` through Rust's generated constructors, which use `add_numbers` for eligible complete rows and repeats them in a second world through `add_component`. It compares hooks, validation failures, exact deltas and final bytes. The [dynamic fixture](fixtures/sparse-dynamic.json) checks high slot addresses, object aliases, partial writes and ID reuse. The optional [density generator](generators/dynamic-density.mjs) allocates the entire world through initialization hooks, fills and removes names, resets the slots and recycles the highest ID. It saves only the operations in `reports/local/` because every observation includes every slot below the cursor.
 

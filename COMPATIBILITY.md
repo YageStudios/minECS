@@ -94,6 +94,15 @@ edge cases when upgrading either runtime.
   reuse of empty object shapes affect bytes. See [fixed reads](parity/fixtures/fixed-read-dirty.json),
   [accessor errors](parity/fixtures/accessor-errors.json) and
   [shape regression](parity/fixtures/delta-borrowed-shapes.json).
+- Validation fills missing properties on the [original input](parity/fixtures/override-effects.json),
+  even when another field fails. Copying typed array overrides can protect
+  the outer object while retaining shared nested mutations. Explicit
+  [property writes](parity/fixtures/override-order.json) and implicit
+  defaults can touch different columns before a throwing array assignment.
+- [Full packets](parity/fixtures/dynamic-page-order.json) visit dynamic slots
+  by entity id below the cursor, including residuals. Later resyncs must send
+  explicit clears. The [non-index property at 4,294,967,295](parity/fixtures/dynamic-array-property.json)
+  survives a store reset and stays outside snapshot enumeration.
 - Frames are JS numbers. Increments at 2⁵³, fractional schedules and wrapping
   to unsigned 32 bits at the binary boundary are observable.
   See [frame boundaries](parity/fixtures/frame-boundaries.json).
