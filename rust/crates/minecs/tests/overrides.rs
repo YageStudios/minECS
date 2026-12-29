@@ -360,3 +360,28 @@ fn sealed_keys_accept_defaults_but_frozen_inputs_require_a_shallow_copy() -> Res
     assert!(Value::Null.restrict_properties(Sealed).is_err());
     Ok(())
 }
+
+#[test]
+fn array_alternative_converts_typed_input_and_keeps_string_case() -> Result<()> {
+    let mut world = world(
+        Schema::new("Variant").field(
+            Field::new("item", FieldType::String)
+                .or_type(FieldType::Array(Box::new(FieldType::Number))),
+        ),
+    )?;
+    let numbers = Value::from(Node::Typed(TypedArray::U8(vec![4, 5])));
+    let data = Value::object([("item", numbers.clone())]);
+    world.add_component(0, 0, &data, true)?;
+    let second = world.add_entity()?;
+    world.add_component(
+        0,
+        second,
+        &Value::object([("item", "fallback".into())]),
+        true,
+    )?;
+    assert_eq!(data.get("item"), Some(numbers.clone()));
+    numbers.set("0", 9.into())?;
+    assert_eq!(world.read(0, 0, 0)?.try_to_json()?, json!([4, 5]));
+    assert_eq!(world.read(0, second, 0)?, "fallback".into());
+    Ok(())
+}

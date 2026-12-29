@@ -29,6 +29,24 @@ type("string")(Probe.prototype, "explicit");
 defaultValue("empty")(Probe.prototype, "explicit");
 Component()(Probe);
 
+class Variant extends Schema {}
+type(["number"])(Variant.prototype, "item");
+type("string")(Variant.prototype, "item");
+Component()(Variant);
+
+// Any array member of a union enables typed array conversion.
+{
+  const game = createWorld(2);
+  const numbers = new Uint8Array([4, 5]);
+  const data = { item: numbers };
+  addComponent(game, Variant, addEntity(game), data);
+  addComponent(game, Variant, addEntity(game), { item: "fallback" });
+  assert.equal(data.item, numbers);
+  numbers[0] = 9;
+  assert.deepEqual(game(Variant, 0).item, [4, 5]);
+  assert.equal(game(Variant, 1).item, "fallback");
+}
+
 for (const mode of ["plain", "copy", "throw"]) {
   const world = createWorld(4);
   const eid = addEntity(world);

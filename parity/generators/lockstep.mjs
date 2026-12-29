@@ -103,6 +103,7 @@ export function lockstep(seed, frames) {
       entity,
       component: "Stats",
       data: Object.fromEntries(entries),
+      integrity: [undefined, "frozen", "sealed", "nonextensible"][turn % 4],
       reset: !!shuffle(2),
       expectError: invalid ? `Invalid schema for component Stats on entity ${entity}` : null,
     });
@@ -127,6 +128,7 @@ export function lockstep(seed, frames) {
     expectError: "Invalid schema for component Packed on entity 1",
   });
   play({ op: "addComponent", component: "Packed", entity: 1, data: { x: 1 / 3 } });
+  play({ op: "addComponent", component: "Packed", entity: 2, data: { x: 1 / 3 }, integrity: "frozen" });
   play({ op: "addComponent", component: "Packed", entity: 1, data: { x: "duplicate" } });
   play({ op: "addComponent", component: "Position", entity: 1 });
   play({ op: "query", components: ["Position", "Packed"] });

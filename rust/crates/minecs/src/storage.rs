@@ -169,7 +169,7 @@ impl Store {
                 if original.integrity().is_none() {
                     return Err(invalid());
                 }
-                let copy = original.read().clone().into();
+                let copy = schema.copy_overrides(input)?;
                 schema.validate(&copy).map_err(|_| invalid())?;
                 return Ok(Prepared::Overrides(copy));
             }

@@ -1,6 +1,7 @@
 //! Explicit equivalents of the TypeScript component and property decorators.
 
 mod metadata;
+mod overrides;
 mod validate;
 
 use crate::{NumericType, Value, value::index_key};

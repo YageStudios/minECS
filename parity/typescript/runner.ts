@@ -133,6 +133,9 @@ export function runner() {
         const schema = component(op.component);
         const eid = id(op.entity);
         const data = decode(op.data);
+        if (op.integrity !== undefined && (!data || Object.getPrototypeOf(data) !== Object.prototype)) {
+          throw new Error("minECS - property restrictions require a plain object");
+        }
         switch (op.integrity) {
           case "frozen":
             Object.freeze(data);
