@@ -64,9 +64,13 @@ fn dispatch_uses_local_instances_and_commits_at_the_simulation_boundary() -> Res
     w.step_draw()?;
     assert!(single.has(&w, camera));
     assert!(w.system_entities("Renderer")?.is_empty());
+    assert!(!w.system_has("Renderer", camera)?);
+    assert!(single.has(&w, camera));
+    assert!(single.execute(&mut w)?.is_empty());
     assert!(!single.has(&w, camera));
     w.load_binary(&save)?;
     assert_eq!(w.system_entities("Renderer")?, [camera]);
+    assert!(w.system_has("Renderer", camera)?);
     assert_eq!(w.system_descriptor(&renderer).unwrap().name, "Renderer");
     Ok(())
 }

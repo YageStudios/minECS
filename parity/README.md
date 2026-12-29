@@ -57,7 +57,7 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | --- | --- |
 | `registerComponent` | `name`, optional `category`, ordered `fields`. The [column trace](fixtures/columns.json) demonstrates scalars, arrays, entity references, enums, nested schemas, maps, defaults, required and nullable values. Use `nullable: true` for `@type(...) @nullable()` or `nullable: "aboveType"` for [the reverse order](fixtures/nullable-order.json). |
 | `registerSystem` | `name`, `components`, optional `category`, `draw`, `depth`, `runEmpty`, `frameMod`, `frameModOffset`, `onRun`, `onInit`, `onCleanup`. The [iteration trace](fixtures/iteration.json) shows conditional actions and structural mutation. |
-| `getSystem`, `getSystemsByType`, `systemQuery` | Look up a system or execute its query by `name`. Grouped lookup takes `component` and returns descriptor groups in public order. |
+| `getSystem`, `getSystemsByType`, `systemQuery`, `systemHas` | Look up a system or execute its query by `name`. Membership takes `entity`. [Draw queries](fixtures/draw-lookup.json) always preview pending exits. Grouped lookup takes `component` and returns descriptor groups in public order. |
 | `nullableTypedColumns` | List typed columns for which Yage rejects nullable metadata. |
 | `createWorld`, `deleteWorld` | Creation accepts optional `size`, `components`, `systems`. |
 | `addEntity`, `removeEntity`, `entityExists` | Creation accepts `as`. Other operations use `entity`. |

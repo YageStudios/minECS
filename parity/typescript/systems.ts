@@ -40,7 +40,7 @@ export interface SystemSpec {
   onCleanup?: Action[];
 }
 
-export type Events = (number | string | number[])[][];
+export type Events = (number | string | boolean | number[])[][];
 
 export function registerSystem(spec: SystemSpec, events: Events) {
   const { name, components } = spec;
@@ -70,6 +70,11 @@ export function registerSystem(spec: SystemSpec, events: Events) {
         case "query": {
           const q = defineQuery(action.components.map(component));
           events.push([name, "query", [...q(w)]]);
+          break;
+        }
+        case "queryHas": {
+          const q = defineQuery(action.components.map(component));
+          events.push([name, "queryHas", entity, q.has(w, entity)]);
           break;
         }
         case "throw":

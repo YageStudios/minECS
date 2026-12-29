@@ -1,0 +1,23 @@
+[
+  {"op":"registerComponent","name":"Visible"},
+  {"op":"registerComponent","name":"Camera"},
+  {"op":"registerSystem","name":"Overlay","draw":true,"components":["Visible"],"onRun":[
+    {"op":"queryHas","components":["Camera"],"entity":1},
+    {"op":"queryHas","components":["Camera"]},
+    {"op":"query","components":["Camera"]}
+  ]},
+  {"op":"createWorld","size":2,"components":["Visible"]},
+  {"op":"addEntity","as":"p"},
+  {"op":"addComponent","component":"Visible","entity":"p"},
+  {"op":"queryHas","components":["Camera"],"entity":"p"},
+  {"op":"stepWorldDraw"},
+  {"op":"queryHas","components":["Camera"],"entity":"p"},
+  {"op":"addComponent","component":"Camera","entity":"p"},
+  {"op":"stepWorldDraw"},
+  {"op":"queryHas","components":["Camera"],"entity":"p"},
+  {"op":"query","components":["Camera"]},
+  {"op":"removeComponent","component":"Camera","entity":"p"},
+  {"op":"runSystem","name":"Overlay"},
+  {"op":"queryHas","components":["Camera"],"entity":"p"},
+  {"op":"query","components":["Camera"]}
+]

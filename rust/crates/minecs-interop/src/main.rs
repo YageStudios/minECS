@@ -118,10 +118,6 @@ impl Runner {
             "getSystem" | "getSystemsByType" => {
                 return systems::inspect(&self.worlds[target.ok_or("unknown world")?].1, op);
             }
-            "systemQuery" => {
-                let world = &mut self.worlds[target.ok_or("unknown world")?].1;
-                return Ok(json!(world.system_entities(string(op, "name")?)?));
-            }
             "nullableTypedColumns" => {
                 let world = &self.worlds[target.ok_or("unknown world")?].1;
                 let mut fields = Vec::new();

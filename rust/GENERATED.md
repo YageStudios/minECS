@@ -189,6 +189,13 @@ its inherited batch skips query resolution. Emit an explicit `run_all`
 returning `Ok(())` for this case. The [manual and runEmpty trace](../parity/fixtures/hooks-only.json)
 shows an exit still pending after both batches and an explicit destroy.
 
+Lower `q.has(world, eid)` to `q.try_has(world, eid)?` if a draw might
+query a component excluded from the world. An unresolved draw query
+short-circuits missing entities before resolving masks. For
+`system.query(world)` and `system.query.has(world, eid)`, use
+`world.system_entities(name)?` and `world.system_has(name, eid)?`.
+These respect the renderer's read-only query even between frames.
+
 ## Values and aliasing
 
 Lower a scalar accessor to a component handle and evaluated entity id.

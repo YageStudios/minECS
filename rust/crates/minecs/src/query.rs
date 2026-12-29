@@ -170,21 +170,27 @@ impl QueryInstance {
             .collect())
     }
 
-    /// Check existing membership, including pending exits during simulation. Does not register a query.
+    /// Check existing membership, returning false for an unavailable component.
+    /// Use [Self::try_has] to propagate a draw-time mask resolution error.
     pub fn has(&self, world: &World, eid: u32) -> bool {
+        self.try_has(world, eid).unwrap_or(false)
+    }
+
+    /// Match the TypeScript membership lookup, including pending exits during
+    /// simulation. A draw can resolve an unmaterialized query for a live id.
+    pub fn try_has(&self, world: &World, eid: u32) -> Result<bool> {
         if let Some(q) = world.queries.iter().find(|q| q.name == self.key()) {
-            return if world.drawing {
+            return Ok(if world.drawing {
                 q.peek_has(eid)
             } else {
                 q.members.has(eid)
-            };
+            });
         }
-        world.drawing
-            && world.entity_exists(eid)
-            && self
-                .ids(world)
-                .and_then(|ids| world.resolve_masks(&ids, self.key()))
-                .is_ok_and(|q| q.matches(&world.masks, eid))
+        if !world.drawing || !world.entity_exists(eid) {
+            return Ok(false);
+        }
+        let q = world.resolve_masks(&self.ids(world)?, self.key())?;
+        Ok(q.matches(&world.masks, eid))
     }
 }
 

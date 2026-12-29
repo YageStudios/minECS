@@ -254,11 +254,30 @@ impl World {
         self.queries.get(instance.query)
     }
 
-    /// Execute a bound system's query, committing pending exits in simulation.
-    /// Use this before testing membership for events dispatched between steps.
+    fn bound_query(&self, name: &str) -> Result<(usize, bool)> {
+        let instance = &self.systems[self.system_index(name)?];
+        // The constructor of a draw system receives a read-only query even
+        // when the instance is manual or inspected outside a drawing phase.
+        Ok((instance.query, self.drawing || instance.descriptor.draw))
+    }
+
+    /// Test a bound query without committing exits. Draw systems see only
+    /// members remaining after pending removals, including between frames.
+    pub fn system_has(&self, name: &str, eid: u32) -> Result<bool> {
+        let (index, preview) = self.bound_query(name)?;
+        let q = &self.queries[index];
+        Ok(if preview {
+            q.peek_has(eid)
+        } else {
+            q.members.has(eid)
+        })
+    }
+
+    /// Execute the system's public query. Draw systems always preview exits.
+    /// Other systems commit them when dispatched outside the drawing phase.
     pub fn system_entities(&mut self, name: &str) -> Result<&[u32]> {
-        let query = self.systems[self.system_index(name)?].query;
-        if self.drawing {
+        let (query, preview) = self.bound_query(name)?;
+        if preview {
             self.draw_result = self.queries[query].peek();
             return Ok(&self.draw_result);
         }

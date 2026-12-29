@@ -111,6 +111,13 @@ impl Scripted {
                         .borrow_mut()
                         .push(json!([self.name, "query", world.query(&ids)?]));
                 }
+                "queryHas" => {
+                    let query = world.define_query(&component_ids(world, action)?)?;
+                    let member = query.try_has(world, target)?;
+                    self.events
+                        .borrow_mut()
+                        .push(json!([self.name, "queryHas", target, member]));
+                }
                 "throw" => return Err(string(action, "value")?.into()),
                 other => return Err(format!("unknown system action {other}")),
             }

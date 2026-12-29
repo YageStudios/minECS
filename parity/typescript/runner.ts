@@ -172,6 +172,8 @@ export function runner() {
         const system = instance();
         return [...system.query(w)];
       }
+      case "systemHas":
+        return instance().query.has(w, id(op.entity));
       case "nullableTypedColumns": {
         const fields: string[] = [];
         for (const component of w.componentMap.keys()) {

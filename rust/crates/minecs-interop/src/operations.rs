@@ -118,17 +118,35 @@ pub fn apply(
         "stepWorldTiming" => world.step_timing()?,
         "stepWorldDraw" => world.step_draw()?,
         "clearWorldTiming" => world.clear_timing(),
-        "destroySystem" => world
-            .get_system(string(op, "name")?)
-            .ok_or("Cannot read properties of undefined (reading 'destroy')")?
-            .destroy(world)?,
-        "runSystem" => world.run_system(string(op, "name")?)?,
+        "destroySystem" | "runSystem" | "systemQuery" | "systemHas" => {
+            let name = string(op, "name")?;
+            let system = world.get_system(name).ok_or_else(|| {
+                let property = match action {
+                    "destroySystem" => "destroy",
+                    "runSystem" => "runAll",
+                    _ => "query",
+                };
+                format!("Cannot read properties of undefined (reading '{property}')")
+            })?;
+            match action {
+                "destroySystem" => system.destroy(world)?,
+                "runSystem" => world.run_system(name)?,
+                "systemHas" => {
+                    return Ok(json!(
+                        world.system_has(name, entity(aliases, &op["entity"])?)?
+                    ));
+                }
+                _ => return Ok(json!(world.system_entities(name)?)),
+            }
+        }
         "query" | "peek" | "queryHas" | "sortQuery" => {
             let ids = component_ids(world, op)?;
             match action {
                 "queryHas" => {
                     return Ok(json!(
-                        world.query_has(&ids, entity(aliases, &op["entity"])?)
+                        world
+                            .define_query(&ids)?
+                            .try_has(world, entity(aliases, &op["entity"])?)?
                     ));
                 }
                 "peek" => return Ok(json!(world.peek(&ids)?)),
