@@ -30,6 +30,7 @@
     "test:parity:random": "node parity/run.mjs --random 16 --steps 500",
     "test:parity:extended": "node parity/run.mjs --extended",
     "test:stress:rust": "cargo bench --locked --manifest-path rust/Cargo.toml --bench stress",
+    "test:stress:parity": "node --max-old-space-size=8192 parity/bench/stress.mjs",
     "bench:compare": "node parity/bench/run.mjs",
     "parity:record": "node parity/characterize.mjs --record && node rust/crates/minecs/tests/schema-reference.mjs --record && node rust/crates/minecs/tests/wire_golden.mjs --record && node parity/run.mjs --record",
     "stress": "MINECS_STRESS_N=4000000 vitest run test/benchmark-stress.test.ts --testTimeout=0",

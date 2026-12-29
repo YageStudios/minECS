@@ -1,0 +1,17 @@
+Native minECS stress (4000000 entities)
+createWorld                                    74.438 ms
+addEntity + components                        816.667 ms
+first query                                     0.001 ms
+stepWorld x1                                   23.523 ms
+stepWorld x5                                  111.481 ms
+serialize binary                              130.872 ms
+Full bytes 184055096
+deserialize binary (new world)                290.692 ms
+delta serializer first (full) frame           257.521 ms
+remove 1000 entities                            0.039 ms
+delta frame after a step                       94.618 ms
+Delta bytes 71994204
+apply delta                                    44.573 ms
+Verified replica bytes.
+Verified Rust replica from TypeScript.
+All four directions matched for 4000000 entities. Full 184055096, delta 71994204, final 184045096 bytes.

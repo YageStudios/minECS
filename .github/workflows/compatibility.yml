@@ -76,6 +76,9 @@ jobs:
       - run: npm run parity:record
       - run: git diff --exit-code -- parity rust/crates/minecs/tests
       - run: npm run test:parity:extended
+      - run: npm run test:stress:parity
+        env:
+          MINECS_STRESS_N: ${{ inputs.stress && '4000000' || '4096' }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

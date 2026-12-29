@@ -114,10 +114,31 @@ fn main() -> Result<()> {
     time("apply delta", || replica.apply_delta(&patch))?;
     assert_eq!(replica.entities().len(), n as usize - 1000);
     assert_eq!(replica.number(pos, last, 0), world.number(pos, last, 0));
+    let final_bytes = world.serialize_binary()?;
     assert!(
-        replica.serialize_binary()? == world.serialize_binary()?,
+        replica.serialize_binary()? == final_bytes,
         "post-delta bytes differ"
     );
     println!("Verified replica bytes.");
+    if let Some(directory) = std::env::var_os("MINECS_EXCHANGE_DIR") {
+        // The cross-language runner owns this temporary directory. Keep
+        // file I/O and additional loads outside every timed interval.
+        let dir = std::path::Path::new(&directory);
+        let read = |key| std::fs::read(dir.join(key)).map_err(|e| e.to_string());
+        replica.load_binary(&read("ts-full")?)?;
+        replica.apply_delta(&read("ts-delta")?)?;
+        assert!(
+            replica.serialize_binary()? == final_bytes,
+            "TypeScript replica bytes differ"
+        );
+        for (key, packet) in [
+            ("rust-full", full),
+            ("rust-delta", patch),
+            ("rust-final", final_bytes),
+        ] {
+            std::fs::write(dir.join(key), packet).map_err(|e| e.to_string())?;
+        }
+        println!("Verified Rust replica from TypeScript.");
+    }
     Ok(())
 }
