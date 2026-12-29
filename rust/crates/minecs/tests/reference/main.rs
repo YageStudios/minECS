@@ -6,6 +6,7 @@ mod deadids;
 mod fuzz;
 mod order;
 mod queries;
+mod sharing;
 mod systems;
 
 const MODES: [SerialMode; 3] = [SerialMode::Binary, SerialMode::Base64, SerialMode::Json];
