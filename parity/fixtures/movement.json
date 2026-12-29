@@ -1,6 +1,6 @@
 [
-  {"op":"registerComponent","name":"Velocity","fields":{"x":{"type":"number","default":0},"y":{"type":"number","default":0}}},
-  {"op":"registerComponent","name":"Position","fields":{"x":{"type":"number","default":0},"y":{"type":"number","default":0}}},
+  {"op":"registerComponent","generated":true,"name":"Velocity","fields":{"x":{"type":"number","default":0},"y":{"type":"number","default":0}}},
+  {"op":"registerComponent","generated":true,"name":"Position","fields":{"x":{"type":"number","default":0},"y":{"type":"number","default":0}}},
   {"op":"registerSystem","name":"MovementSystem","components":["Position","Velocity"],"implementation":"movement"},
   {"op":"createWorld","size":1000},
   {"op":"addEntity","as":"player"},

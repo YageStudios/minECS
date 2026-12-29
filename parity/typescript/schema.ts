@@ -8,14 +8,24 @@ interface Field {
   nullable?: boolean;
 }
 type Fields = Record<string, Field | FieldType>;
-type FieldType = string | [FieldType, number?] | { set: FieldType } | { enum: Record<string, number> } | { nested: Fields };
+type FieldType =
+  | string
+  | [FieldType, number?]
+  | { set: FieldType }
+  | { enum: Record<string, number> }
+  | { nested: Fields };
 
 function fieldType(t: FieldType): any {
   if (typeof t === "string") return t;
   if (Array.isArray(t)) return t.length === 1 ? [fieldType(t[0])] : [fieldType(t[0]), t[1]];
   if ("set" in t) return { set: fieldType(t.set) };
   if ("nested" in t) return schema("Nested", t.nested);
-  return Object.fromEntries(Object.entries(t.enum).flatMap(([name, value]) => [[name, value], [value, name]]));
+  return Object.fromEntries(
+    Object.entries(t.enum).flatMap(([name, value]) => [
+      [name, value],
+      [value, name],
+    ]),
+  );
 }
 
 function schema(name: string, fields: Fields) {

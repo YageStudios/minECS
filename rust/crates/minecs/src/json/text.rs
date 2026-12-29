@@ -47,46 +47,160 @@ pub(super) fn js_number(value: f64) -> String {
     decimal
 }
 
-fn write_json(value: &serde_json::Value, out: &mut String) {
-    use serde_json::Value as Json;
+fn write_json(
+    value: &Value,
+    out: &mut String,
+    active: &mut std::collections::HashSet<usize>,
+) -> Result<()> {
+    use crate::Node;
     match value {
-        Json::Number(n) => out.push_str(&js_number(n.as_f64().unwrap())),
-        Json::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i != 0 {
-                    out.push(',');
+        Value::Number(n) if n.is_finite() => out.push_str(&js_number(*n)),
+        Value::Wtf16(units) => {
+            out.push('"');
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(ch) => {
+                        let escaped = serde_json::to_string(&ch).unwrap();
+                        out.push_str(&escaped[1..escaped.len() - 1]);
+                    }
+                    Err(err) => out.push_str(&format!("\\u{:04x}", err.unpaired_surrogate())),
                 }
-                write_json(item, out);
             }
-            out.push(']');
+            out.push('"');
         }
-        Json::Object(fields) => {
-            out.push('{');
-            for (i, (k, v)) in fields.iter().enumerate() {
-                if i != 0 {
-                    out.push(',');
+        Value::Object(object) => {
+            if !active.insert(object.id()) {
+                return Err("Converting circular structure to JSON".into());
+            }
+            match &*object.read() {
+                Node::Array(items) => {
+                    out.push('[');
+                    for (i, item) in items.iter().enumerate() {
+                        if i != 0 {
+                            out.push(',');
+                        }
+                        write_json(item, out, active)?;
+                    }
+                    out.push(']');
                 }
-                out.push_str(&serde_json::to_string(k).unwrap());
-                out.push(':');
-                write_json(v, out);
+                Node::Object(fields) => {
+                    out.push('{');
+                    let mut first = true;
+                    for (key, item) in fields {
+                        if matches!(item, Value::Undefined | Value::Hole) {
+                            continue;
+                        }
+                        if !first {
+                            out.push(',');
+                        }
+                        first = false;
+                        out.push_str(&serde_json::to_string(key).unwrap());
+                        out.push(':');
+                        write_json(item, out, active)?;
+                    }
+                    out.push('}');
+                }
+                Node::Typed(array) => {
+                    out.push('{');
+                    for i in 0..array.len() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(&format!("\"{i}\":"));
+                        write_json(&array.get(i), out, active)?;
+                    }
+                    out.push('}');
+                }
+                Node::Projected { source, to_json } => write_json(&to_json(source)?, out, active)?,
+                _ => out.push_str(&value.try_to_json()?.to_string()),
             }
-            out.push('}');
+            active.remove(&object.id());
         }
-        _ => out.push_str(&value.to_string()),
+        _ => out.push_str(&value.try_to_json()?.to_string()),
     }
+    Ok(())
+}
+
+/// Serde strings are Unicode, while JSON can contain lone UTF-16 surrogates.
+/// On that path let serde parse the structure, escaping both Unicode escapes
+/// and literal backslashes so we can decode the strings as UTF-16 afterwards.
+fn allow_surrogates(text: &str) -> Result<Value> {
+    let mut escaped = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        escaped.push(ch);
+        if ch != '\\' {
+            continue;
+        }
+        match chars.next().ok_or("incomplete JSON escape")? {
+            'u' => escaped.push_str("\\u"),
+            '\\' => escaped.push_str("\\\\\\"),
+            ch => escaped.push(ch),
+        }
+    }
+    fn decode(s: &str) -> Result<Value> {
+        let mut units = Vec::new();
+        let mut chars = s.encode_utf16();
+        while let Some(c) = chars.next() {
+            if c == 92 {
+                match chars.next() {
+                    Some(92) => units.push(92),
+                    Some(117) => {
+                        let mut unit = 0u16;
+                        for _ in 0..4 {
+                            let digit = chars
+                                .next()
+                                .and_then(|x| char::from_u32(x as u32))
+                                .and_then(|ch| ch.to_digit(16))
+                                .ok_or("invalid JSON escape")?;
+                            unit = (unit << 4) | digit as u16;
+                        }
+                        units.push(unit);
+                    }
+                    _ => return Err("invalid JSON escape".into()),
+                }
+            } else {
+                units.push(c);
+            }
+        }
+        Ok(Value::from_utf16(units))
+    }
+    fn convert(value: &serde_json::Value) -> Result<Value> {
+        use serde_json::Value as Json;
+        match value {
+            Json::String(s) => decode(s),
+            Json::Array(items) => Ok(Value::array(
+                items.iter().map(convert).collect::<Result<Vec<_>>>()?,
+            )),
+            Json::Object(fields) => {
+                let mut values = Vec::new();
+                for (key, v) in fields {
+                    let Value::String(name) = decode(key)? else {
+                        return Err("minECS - invalid Unicode property name".into());
+                    };
+                    values.push((name, convert(v)?));
+                }
+                Ok(Value::object(values))
+            }
+            _ => Ok(Value::from_json(value)),
+        }
+    }
+    convert(&serde_json::from_str(&escaped).map_err(|e| e.to_string())?)
 }
 
 impl Value {
     /// Stringify a snapshot for JavaScript-compatible JSON text and hashing.
     pub fn stringify(&self) -> Result<String> {
         let mut out = String::new();
-        write_json(&self.try_to_json()?, &mut out);
+        write_json(self, &mut out, &mut Default::default())?;
         Ok(out)
     }
     pub fn parse_json(text: &str) -> Result<Self> {
-        let json = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        Ok(Self::from_json(&json))
+        match serde_json::from_str(text) {
+            Ok(json) => Ok(Self::from_json(&json)),
+            Err(_) if text.contains("\\u") => allow_surrogates(text),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

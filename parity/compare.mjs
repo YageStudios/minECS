@@ -1,13 +1,30 @@
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 
+// Generated operations can contain -0 even when no fixture literal uses it.
+export function traceText(trace, indent) {
+  return JSON.stringify(
+    trace,
+    (_key, value) => {
+      if (typeof value !== "number") return value;
+      if (Object.is(value, -0)) return { $: "-0" };
+      if (Number.isNaN(value)) return { $: "nan" };
+      if (!Number.isFinite(value)) return { $: value > 0 ? "inf" : "-inf" };
+      return value;
+    },
+    indent,
+  );
+}
+
 const missing = { $: "missing" };
 
 export function difference(expected, actual, path = "") {
   if (Object.is(expected, actual)) return;
   if (
-    expected === null || actual === null ||
-    typeof expected !== "object" || typeof actual !== "object" ||
+    expected === null ||
+    actual === null ||
+    typeof expected !== "object" ||
+    typeof actual !== "object" ||
     Array.isArray(expected) !== Array.isArray(actual)
   ) {
     return { path, expected, actual };
@@ -15,11 +32,17 @@ export function difference(expected, actual, path = "") {
   if (Array.isArray(expected)) {
     const end = Math.max(expected.length, actual.length);
     for (let i = 0; i < end; i++) {
-      const diff = difference(i < expected.length ? expected[i] : missing,
-        i < actual.length ? actual[i] : missing, `${path}[${i}]`);
+      const diff = difference(
+        i < expected.length ? expected[i] : missing,
+        i < actual.length ? actual[i] : missing,
+        `${path}[${i}]`,
+      );
       if (diff) return diff;
     }
     return;
+  }
+  if (!path && Object.hasOwn(expected, "error") !== Object.hasOwn(actual, "error")) {
+    return { path: ".error", expected: expected.error ?? missing, actual: actual.error ?? missing };
   }
   const names = Object.keys(expected);
   const others = Object.keys(actual);
@@ -27,14 +50,20 @@ export function difference(expected, actual, path = "") {
     const key = names[i];
     const other = others[i];
     if (key !== other) {
-      if (key === undefined || !Object.hasOwn(expected, other)) {
-        return { path: `${path}.${other}`, expected: missing, actual: actual[other] };
+      if (key !== undefined && !Object.hasOwn(actual, key)) {
+        return { path: `${path}.${key}`, expected: expected[key], actual: missing };
       }
-      if (!Object.hasOwn(actual, key)) return { path: `${path}.${key}`, expected: expected[key], actual: missing };
+      if (!Object.hasOwn(expected, other))
+        return { path: `${path}.${other}`, expected: missing, actual: actual[other] };
       return { path: `${path}.keys[${i}]`, expected: key, actual: other };
     }
-    if (key === "data" && ["binary", "base64"].includes(expected.mode) &&
-        typeof expected.data === "string" && typeof actual.data === "string" && expected.data !== actual.data) {
+    if (
+      key === "data" &&
+      ["binary", "base64"].includes(expected.mode) &&
+      typeof expected.data === "string" &&
+      typeof actual.data === "string" &&
+      expected.data !== actual.data
+    ) {
       const a = Buffer.from(expected.data, "base64");
       const b = Buffer.from(actual.data, "base64");
       for (let j = 0; j < Math.max(a.length, b.length); j++) {
@@ -54,8 +83,10 @@ async function* execute(executable, operations) {
     child.on("close", resolve);
   });
   let inputError;
-  child.stdin.on("error", (error) => { inputError = error; });
-  child.stdin.end(JSON.stringify(operations));
+  child.stdin.on("error", (error) => {
+    inputError = error;
+  });
+  child.stdin.end(traceText(operations));
   let i = 0;
   try {
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
@@ -64,7 +95,9 @@ async function* execute(executable, operations) {
     }
     const status = await exit;
     if (status !== 0 || i !== operations.length) {
-      throw new Error(`Rust stopped at operation ${i} of ${operations.length}, status ${status}`, { cause: inputError });
+      throw new Error(`Rust stopped at operation ${i} of ${operations.length}, status ${status}`, {
+        cause: inputError,
+      });
     }
   } finally {
     if (child.exitCode === null) child.kill();
@@ -117,6 +150,49 @@ export async function compare(operations, executable, make, reference) {
   return { crossed };
 }
 
+// Removing an allocation also removes operations that depended on its symbol.
+// Otherwise an unrelated missing-input error often prevents a useful reduction.
+function prune(operations) {
+  const worlds = new Set();
+  const components = new Set();
+  const aliases = new Set();
+  const serializers = new Set();
+  const payloads = new Set();
+  return operations.filter((op) => {
+    const world = op.world ?? "main";
+    if (op.op === "registerComponent") components.add(op.name);
+    if (op.components?.some((c) => !components.has(c))) return false;
+    if (op.component && !components.has(op.component)) return false;
+    if (op.source && !components.has(op.source.component)) return false;
+    if (op.from && !payloads.has(op.from)) return false;
+    if (op.sameAs && !payloads.has(op.sameAs)) return false;
+    if (op.op === "createWorld" || op.op === "deserializeWorld") worlds.add(world);
+    if (!op.op.startsWith("register") && !worlds.has(world)) return false;
+    if (op.op === "deleteWorld") worlds.delete(world);
+    if (op.op === "addEntity") aliases.add(op.as);
+    for (const ref of [op.entity, op.other, op.source?.entity]) {
+      if (typeof ref === "string" && !aliases.has(ref)) return false;
+    }
+    if (op.op === "createDeltaSerializer") serializers.add(op.as);
+    if (op.serializer && !serializers.has(op.serializer)) return false;
+    if (op.op === "serializeWorld" || op.op === "generateDelta") payloads.add(op.as);
+    return true;
+  });
+}
+
+// Byte positions shift when earlier fields disappear. Require the same divergent
+// byte values in that case, while retaining the exact offset in the original report.
+function sameFailure(result, failure) {
+  if (result.direction !== failure.direction || result.op?.op !== failure.op.op) return false;
+  if (result.path === failure.path) return true;
+  return (
+    result.path?.startsWith(".result.bytes[") &&
+    failure.path.startsWith(".result.bytes[") &&
+    result.expected === failure.expected &&
+    result.actual === failure.actual
+  );
+}
+
 // Delta debugging. Keep only an input reproducing the same operation, direction and field.
 export async function minimize(operations, failure, replay) {
   let trace = operations.slice(0, failure.i + 1);
@@ -126,9 +202,10 @@ export async function minimize(operations, failure, replay) {
     let smaller = false;
     for (let start = 0; start < trace.length - 1; start += width) {
       const end = Math.min(start + width, trace.length - 1);
-      const candidate = trace.slice(0, start).concat(trace.slice(end));
+      const candidate = prune(trace.slice(0, start).concat(trace.slice(end)));
+      if (!candidate.length || candidate.at(-1) !== trace.at(-1)) continue;
       const result = await replay(candidate);
-      if (result.direction !== failure.direction || result.op?.op !== failure.op.op || result.path !== failure.path) continue;
+      if (!sameFailure(result, failure)) continue;
       trace = candidate.slice(0, result.i + 1);
       granularity = Math.max(2, granularity - 1);
       smaller = true;

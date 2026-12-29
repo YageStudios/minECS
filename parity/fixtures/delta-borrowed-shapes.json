@@ -1,0 +1,14 @@
+[
+ {"op":"registerComponent","name":"Data","fields":{"payload":"object"}},
+ {"op":"createWorld","size":3},
+ {"op":"addEntity"},
+ {"op":"addEntity"},
+ {"op":"addEntity"},
+ {"op":"set","component":"Data","entity":2,"field":"payload","value":{"name":"X"}},
+ {"op":"createDeltaSerializer","as":"d"},
+ {"op":"generateDelta","serializer":"d","as":"baseline"},
+ {"op":"set","component":"Data","entity":0,"field":"payload","value":{"k":1}},
+ {"op":"set","component":"Data","entity":1,"field":"payload","value":{"$":"map","entries":[[1,2]]}},
+ {"op":"get","component":"Data","entity":2,"field":"payload"},
+ {"op":"generateDelta","serializer":"d","as":"change"}
+]

@@ -1,7 +1,16 @@
 // JSON is just the test transport. The ordered object graph and its primitive leaves are observable.
 const constructors = {
-  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
-  Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array,
+  Int8Array,
+  Uint8Array,
+  Uint8ClampedArray,
+  Int16Array,
+  Uint16Array,
+  Int32Array,
+  Uint32Array,
+  Float32Array,
+  Float64Array,
+  BigInt64Array,
+  BigUint64Array,
 };
 
 export function encode(value: any, seen = new Map<object, number>()): any {
@@ -20,7 +29,7 @@ export function encode(value: any, seen = new Map<object, number>()): any {
   if (seen.has(value)) return { $: "ref", id: seen.get(value) };
   seen.set(value, seen.size);
   if (Array.isArray(value)) {
-    return Array.from({length:value.length}, (_, i) => i in value ? visit(value[i]) : { $: "hole" });
+    return Array.from({ length: value.length }, (_, i) => (i in value ? visit(value[i]) : { $: "hole" }));
   }
   if (ArrayBuffer.isView(value)) {
     return { $: "typed", name: value.constructor.name, data: Array.from(value as any, visit) };
@@ -35,24 +44,37 @@ export function encode(value: any, seen = new Map<object, number>()): any {
 export function decode(value: any, seen: any[] = []): any {
   if (value === null || typeof value !== "object") return value;
   const visit = (item: unknown) => decode(item, seen);
-  const keep = <T>(obj: T) => { seen.push(obj); return obj; };
+  const keep = <T>(obj: T) => {
+    seen.push(obj);
+    return obj;
+  };
   if (Array.isArray(value)) {
     const array = keep(new Array(value.length));
-    value.forEach((item, i) => { if (item?.$ !== "hole") array[i] = visit(item); });
+    value.forEach((item, i) => {
+      if (item?.$ !== "hole") array[i] = visit(item);
+    });
     return array;
   }
   switch (value.$) {
-    case "undefined": return undefined;
-    case "-0": return -0;
-    case "nan": return NaN;
-    case "inf": return Infinity;
-    case "-inf": return -Infinity;
-    case "bigint": return BigInt(value.value);
-    case "utf16": return value.units.map((unit: number) => String.fromCharCode(unit)).join("");
+    case "undefined":
+      return undefined;
+    case "-0":
+      return -0;
+    case "nan":
+      return NaN;
+    case "inf":
+      return Infinity;
+    case "-inf":
+      return -Infinity;
+    case "bigint":
+      return BigInt(value.value);
+    case "utf16":
+      return value.units.map((unit: number) => String.fromCharCode(unit)).join("");
     case "ref":
       if (!(value.id in seen)) throw new Error(`unknown object reference ${value.id}`);
       return seen[value.id];
-    case "date": return keep(new Date(visit(value.ms)));
+    case "date":
+      return keep(new Date(visit(value.ms)));
     case "typed": {
       const Ctor = constructors[value.name as keyof typeof constructors];
       return keep(new Ctor(value.data.map(visit)));
@@ -71,10 +93,11 @@ export function decode(value: any, seen: any[] = []): any {
     case undefined: {
       const obj = keep({});
       for (const [k, v] of value.$ ? value.entries : Object.entries(value)) {
-        Object.defineProperty(obj, k, {value: visit(v), enumerable: true, writable: true, configurable: true});
+        Object.defineProperty(obj, k, { value: visit(v), enumerable: true, writable: true, configurable: true });
       }
       return obj;
     }
-    default: throw new Error(`unknown tagged value ${value.$}`);
+    default:
+      throw new Error(`unknown tagged value ${value.$}`);
   }
 }

@@ -1,0 +1,71 @@
+# Differential replay
+
+Run these commands from the repository root with the npm dependencies and stable Rust installed.
+
+| Command | Work |
+| --- | --- |
+| `node parity/run.mjs` | All recorded fixtures and four seeds of 100 randomized decisions |
+| `node parity/run.mjs --extended` | Release build, all fixtures, 64 seeds of 500 decisions and a 25,000-frame simulation |
+| `node parity/run.mjs --seed 3 --steps 500` | Reproduce one randomized trace |
+| `node parity/run.mjs --seed 32 --random 16 --steps 400` | Run seeds 32 through 47 |
+| `node parity/run.mjs --seed 0 --frames 25000` | Replay a long simulation and compare final host and replica bytes |
+| `node parity/run.mjs --fixture parity/fixtures/movement.json` | Compare one operation array against the live reference |
+| `node parity/run.mjs --record` | Regenerate every checked-in recording directly from TypeScript |
+| `node parity/check-harness.mjs` | Check isolation, recordings, special numbers, comparison and reduction |
+| `npx tsc -p parity/tsconfig.json` | Type-check the TypeScript adapter |
+| `cargo test --manifest-path rust/Cargo.toml -p minecs-interop` | Replay recorded traces with native and injected payloads, offline from Node |
+
+A decision can expand to several operations. For example, a delta transfer emits one generation and one application. The long simulation uses the same numeric component handles and system registration as the generated example. The simulation checks the allocated worlds on every operation and compares final serialized bytes. Wall-clock durations depend on the machine. Timing comparisons use the order, names and call counts of systems.
+
+## What is checked
+
+[reference.mjs](reference.mjs) builds the TypeScript runner directly against `src/` with Vite. Every trace gets a fresh instance to isolate the module-level registries, including during reduction. The native runner reads the same operation array on stdin and streams an observation per line. Only the test adapters depend on this protocol.
+
+1. The default and extended commands check the live TypeScript results against the [recordings](reference/). Each JSON line contains a complete observation for the corresponding operation. Review any recording changes against the TypeScript behavior.
+2. Both implementations run the trace with their own snapshots and deltas. The comparator visits fields and keys in order and reports the first differing operation and value. Binary payloads and Base64 are checked byte-for-byte with no numeric tolerance.
+3. For traces containing transfers, a second pass loads the TypeScript producer's payloads into Rust and the Rust producer's payloads into TypeScript. Both executions are compared with a fresh TypeScript baseline through the end of the trace. Cross-load counts include operations that deliberately check errors, such as applying a delta out of sequence.
+4. A randomized mismatch saves its seed, command and first differing field under `parity/reports/local/`. The reducer drops operation ranges and their dependent symbolic references, replays the candidate, and keeps reductions reproducing the failure. For byte differences it also allows shifted offsets with the same expected and actual byte. Reproduce the resulting JSON with `--fixture`. Copy confirmed regressions into `fixtures/` and run `--record`.
+
+The observation includes every live world's size, frame, cursor, entity and free lists, ordered component layout, member IDs, raw column values below the cursor including dead slots, query generations and masks, current and deferred members, dirty state, and timing counts. The observer reads raw storage to avoid creating dirty marks. An explicit `get` or `snapshot` uses the normal accessor path. The result or error message and all callback events accompany each observation. Validation compares the user-facing exception message. TypeScript-specific exception objects and stack traces stay local.
+
+## Operation format
+
+A trace is a JSON array. World names default to `main`. The `as` of `addEntity` binds the actual id for later use in any world. A stale symbol still refers to the same slot after reuse. Numeric IDs are accepted too.
+
+```json
+[
+  {"op":"registerComponent","name":"Position","fields":{"x":{"type":"number","default":0}}},
+  {"op":"createWorld","size":8},
+  {"op":"addEntity","as":"player"},
+  {"op":"addComponent","entity":"player","component":"Position","data":{"x":10}},
+  {"op":"createDeltaSerializer","as":"stream"},
+  {"op":"generateDelta","serializer":"stream","as":"baseline"},
+  {"op":"deserializeWorld","world":"peer","from":"baseline"},
+  {"op":"set","entity":"player","component":"Position","field":"x","value":12},
+  {"op":"generateDelta","serializer":"stream","as":"patch"},
+  {"op":"applyDelta","world":"peer","from":"patch"},
+  {"op":"snapshot","world":"peer"}
+]
+```
+
+| Operations | Inputs |
+| --- | --- |
+| `registerComponent` | `name`, optional `category`, ordered `fields`. The [column trace](fixtures/columns.json) demonstrates scalars, arrays, entity references, enums, nested schemas, maps, defaults, required and nullable values. |
+| `registerSystem` | `name`, `components`, optional `draw`, `depth`, `runEmpty`, `frameMod`, `frameModOffset`, `onRun`, `onInit`, `onCleanup`. The [iteration trace](fixtures/iteration.json) shows conditional actions and structural mutation. |
+| `createWorld`, `deleteWorld` | Creation accepts optional `size`, `components`, `systems`. |
+| `addEntity`, `removeEntity`, `entityExists` | Creation accepts `as`. Other operations use `entity`. |
+| `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data` and `reset`. |
+| `get`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed edits take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
+| `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
+| `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem` | Manual execution accepts the system `name`. |
+| `snapshot` | Whole world by default, or supply `entity` and optionally `component`. |
+| `serializeWorld`, `deserializeWorld` | Save `as` a name and load `from` it. Modes are `binary` (default), `view`, `base64`, `json` (in-memory graph), `jsonText` (exact JSON.stringify text). `sameAs` compares another saved output. |
+| `createDeltaSerializer`, `generateDelta`, `resetDelta`, `applyDelta` | Create `as` a name. Generate or reset by `serializer` name. Save each generation `as` a payload, optionally using `view: true`. Deserialize the first payload. Apply later deltas using `from`. |
+
+The [movement fixture](fixtures/movement.json) selects the [decorated TypeScript classes](typescript/movement.ts) and [generated-style Rust descriptors and typed handles](../rust/crates/minecs-interop/src/generated.rs). Reads precede writes, so both same-entity and distinct-entity sums work without simultaneous mutable references. The trace uses hand-authored representative output. It does not invoke a transpiler.
+
+## Values and edge cases
+
+Plain JSON values retain their meaning. Omit a property for absence. Explicit undefined, an array hole, negative zero and non-finite numbers use a single `$` key with value `undefined`, `hole`, `-0`, `nan`, `inf` or `-inf`. The [graph fixture](fixtures/graphs.json) illustrates the `typed`, `map`, `set`, `date`, `bigint`, `utf16` and literal `object` tags. A `ref` tag's zero-based `id` points to an object already visited in the current value, numbered in preorder. This includes cycles and aliases. Use `copy` to share a value between component fields.
+
+The [JSON text trace](fixtures/json-text.json) checks the exact text that a downstream consumer can hash, including ordering, exponent notation, control characters and escaped lone surrogates. Text inherently loses some JavaScript values. The binary tests compare every byte of the richer representation. [Borrowed shapes](fixtures/delta-borrowed-shapes.json) freezes the extra shape emitted by TypeScript when an empty shape list is reused during dirty-value comparison. This was isolated from seed 0 at 500 decisions.

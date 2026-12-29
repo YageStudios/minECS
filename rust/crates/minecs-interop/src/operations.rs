@@ -1,0 +1,139 @@
+use crate::{
+    component_ids, generated, string,
+    values::{Encoder, decode},
+};
+use minecs::{FieldType, Result, World};
+use serde_json::{Value as Json, json};
+use std::collections::HashMap;
+
+fn entity(aliases: &HashMap<String, u32>, id: &Json) -> Result<u32> {
+    if let Some(n) = id.as_u64() {
+        return u32::try_from(n).map_err(|_| format!("invalid entity {n}"));
+    }
+    let name = id.as_str().ok_or("minECS - entity is undefined.")?;
+    aliases
+        .get(name)
+        .copied()
+        .ok_or_else(|| format!("unknown entity {name}"))
+}
+
+fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Result<Json> {
+    let cid = world.component_id(string(op, "component")?)?;
+    let eid = entity(aliases, &op["entity"])?;
+    let key = string(op, "field")?;
+    let field = world.schema(cid).field_index(key).ok_or("unknown field")?;
+    match string(op, "op")? {
+        "get" => return Ok(Encoder::default().encode(&world.read(cid, eid, field)?)),
+        "set" => world.write(cid, eid, field, &decode(&op["value"])?)?,
+        "setIndex" => {
+            let value = decode(&op["value"])?;
+            let kind = &world.schema(cid).fields[field].kind;
+            if matches!(kind, FieldType::Fixed(..)) && kind.numeric().is_some() {
+                let index = op["index"].as_u64().ok_or("expected a numeric index")? as usize;
+                world.set_element(cid, eid, field, index, value.to_number()?);
+            } else {
+                let index = &op["index"];
+                let key = index
+                    .as_str()
+                    .map_or_else(|| index.to_string(), str::to_owned);
+                world.read(cid, eid, field)?.set(&key, value)?;
+            }
+        }
+        "copy" => {
+            let src = &op["source"];
+            let id = world.component_id(string(src, "component")?)?;
+            let from = entity(aliases, &src["entity"])?;
+            let key = world
+                .schema(id)
+                .field_index(string(src, "field")?)
+                .ok_or("unknown source field")?;
+            let value = world.read(id, from, key)?;
+            world.write(cid, eid, field, &value)?;
+        }
+        "sum" => {
+            let other = entity(aliases, &op["other"])?;
+            generated::sum(world, eid, other, world.schema(cid).handle(cid, key)?);
+        }
+        other => return Err(format!("unknown field operation {other}")),
+    }
+    Ok(Json::Null)
+}
+
+pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -> Result<Json> {
+    let action = string(op, "op")?;
+    match action {
+        "addEntity" => {
+            let eid = world.add_entity()?;
+            if let Some(name) = op["as"].as_str() {
+                aliases.insert(name.to_owned(), eid);
+            }
+            return Ok(json!(eid));
+        }
+        "get" | "set" | "setIndex" | "sum" | "copy" => {
+            return access(world, op, aliases);
+        }
+        "stepWorld" => world.step()?,
+        "stepWorldTiming" => world.step_timing()?,
+        "stepWorldDraw" => world.step_draw()?,
+        "clearWorldTiming" => world.clear_timing(),
+        "runSystem" => world.run_system(string(op, "name")?)?,
+        "query" | "peek" | "queryHas" | "sortQuery" => {
+            let ids = component_ids(world, op)?;
+            match action {
+                "queryHas" => {
+                    return Ok(json!(
+                        world.query_has(&ids, entity(aliases, &op["entity"])?)
+                    ));
+                }
+                "peek" => return Ok(json!(world.peek(&ids)?)),
+                "sortQuery" => world.sort_query(&ids, |a, b| {
+                    if op["descending"] == true {
+                        b.cmp(&a)
+                    } else {
+                        a.cmp(&b)
+                    }
+                })?,
+                _ => {}
+            }
+            return Ok(json!(world.query(&ids)?));
+        }
+        "snapshot" => {
+            let value = match op.get("entity") {
+                Some(id) => {
+                    let eid = entity(aliases, id)?;
+                    if let Some(name) = op["component"].as_str() {
+                        world.snapshot_component(world.component_id(name)?, eid)?
+                    } else {
+                        world.snapshot_entity(eid)?
+                    }
+                }
+                None => world.snapshot(),
+            };
+            return Ok(Encoder::default().encode(&value));
+        }
+        "isComponentRegistered" => {
+            return Ok(json!(
+                world.is_component_registered_by_name(string(op, "component")?)
+            ));
+        }
+        "removeEntity" => world.remove_entity(entity(aliases, &op["entity"])?)?,
+        "entityExists" => {
+            return Ok(json!(world.entity_exists(entity(aliases, &op["entity"])?)));
+        }
+        other => {
+            let cid = world.component_id(string(op, "component")?)?;
+            let eid = entity(aliases, &op["entity"])?;
+            match other {
+                "hasComponent" => return Ok(json!(world.has_component(cid, eid))),
+                "addComponent" => {
+                    let data = op.get("data").map(decode).transpose()?.unwrap_or_default();
+                    world.add_component(cid, eid, &data, op["reset"] != false)?;
+                }
+                "removeComponent" => world.remove_component(cid, eid)?,
+                "disableComponent" => world.disable_component(cid, eid)?,
+                _ => return Err(format!("unknown operation {other}")),
+            }
+        }
+    }
+    Ok(Json::Null)
+}

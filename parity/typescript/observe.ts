@@ -17,7 +17,9 @@ export function observe(w: World) {
       bitflag: c.bitflag,
       members: ids.filter((eid) => hasComponent(w, c.schema, eid)),
       // Accessor reads would mark returned objects and arrays dirty and change later deltas.
-      values: Object.fromEntries(Object.keys(c.store).map((key) => [key, ids.map((eid) => encode(c.store[key][eid], seen))])),
+      values: Object.fromEntries(
+        Object.keys(c.store).map((key) => [key, ids.map((eid) => encode(c.store[key][eid], seen))]),
+      ),
     })),
     queries: [...w.queryMap.values()].map((q) => ({
       name: q.queryKey,

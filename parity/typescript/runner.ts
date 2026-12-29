@@ -1,16 +1,38 @@
 import { Base64 } from "js-base64";
 import {
-  addComponent, addEntity, applyDelta, clearWorldTiming, createDeltaSerializer, createWorld,
-  defineQuery, deleteWorld, deserializeWorld, disableComponent, entityExists, getComponentByType,
-  getSystem, hasComponent, isComponentRegistered, removeComponent, removeEntity, SerialMode,
-  serializeWorld, serializeWorldView, snapshot, stepWorld, stepWorldDraw, stepWorldTiming, type World,
+  addComponent,
+  addEntity,
+  applyDelta,
+  clearWorldTiming,
+  createDeltaSerializer,
+  createWorld,
+  defineQuery,
+  deleteWorld,
+  deserializeWorld,
+  disableComponent,
+  entityExists,
+  getComponentByType,
+  getSystem,
+  hasComponent,
+  isComponentRegistered,
+  removeComponent,
+  removeEntity,
+  SerialMode,
+  serializeWorld,
+  serializeWorldView,
+  snapshot,
+  stepWorld,
+  stepWorldDraw,
+  stepWorldTiming,
+  type World,
 } from "../../src/index";
 import { encode, decode } from "./values";
+import { registerMovementComponent } from "./movement";
 import { registerComponent } from "./schema";
 import { registerSystem, type Events, type SystemSpec } from "./systems";
 import { observe } from "./observe";
 
-type Payload = { mode: "json" | "binary" | "base64"; data: any };
+type Payload = { mode: "json" | "jsonText" | "binary" | "base64"; data: any };
 
 export function runner() {
   const worlds = new Map<string, World>();
@@ -26,7 +48,7 @@ export function runner() {
   };
   const save = (name: string, payload: Payload) => {
     payloads.set(name, payload);
-    return payload.mode === "json" ? {mode: "json", data: encode(payload.data)} : payload;
+    return payload.mode === "json" ? { mode: "json", data: encode(payload.data) } : payload;
   };
 
   function execute(op: Record<string, any>) {
@@ -37,16 +59,20 @@ export function runner() {
     const query = () => defineQuery(op.components.map((name: string) => getComponentByType(name)!));
     switch (op.op) {
       case "registerComponent":
-        registerComponent(op.name, op.fields, op.category);
+        if (op.generated) registerMovementComponent(op.name);
+        else registerComponent(op.name, op.fields, op.category);
         break;
       case "registerSystem":
         systems.set(op.name, registerSystem(op as SystemSpec, events));
         break;
       case "createWorld":
-        worlds.set(key, createWorld(op.size, {
-          components: op.components?.map((n: string) => getComponentByType(n)),
-          systems: op.systems?.map((n: string) => systems.get(n)),
-        }));
+        worlds.set(
+          key,
+          createWorld(op.size, {
+            components: op.components?.map((n: string) => getComponentByType(n)),
+            systems: op.systems?.map((n: string) => systems.get(n)),
+          }),
+        );
         break;
       case "deleteWorld":
         deleteWorld(w);
@@ -57,18 +83,36 @@ export function runner() {
         if (op.as !== undefined) names.set(op.as, eid);
         return eid;
       }
-      case "removeEntity": removeEntity(w, id(op.entity)); break;
-      case "entityExists": return entityExists(w, id(op.entity));
-      case "isComponentRegistered": return isComponentRegistered(w, C);
-      case "hasComponent": return hasComponent(w, C, id(op.entity));
-      case "addComponent": addComponent(w, C, id(op.entity), decode(op.data), op.reset); break;
-      case "removeComponent": removeComponent(w, C, id(op.entity)); break;
-      case "disableComponent": disableComponent(w, C, id(op.entity)); break;
-      case "get": return encode(accessor()[op.field]);
-      case "set": accessor()[op.field] = decode(op.value); break;
-      case "setIndex": accessor()[op.field][op.index] = decode(op.value); break;
+      case "removeEntity":
+        removeEntity(w, id(op.entity));
+        break;
+      case "entityExists":
+        return entityExists(w, id(op.entity));
+      case "isComponentRegistered":
+        return isComponentRegistered(w, C);
+      case "hasComponent":
+        return hasComponent(w, C, id(op.entity));
+      case "addComponent":
+        addComponent(w, C, id(op.entity), decode(op.data), op.reset);
+        break;
+      case "removeComponent":
+        removeComponent(w, C, id(op.entity));
+        break;
+      case "disableComponent":
+        disableComponent(w, C, id(op.entity));
+        break;
+      case "get":
+        return encode(accessor()[op.field]);
+      case "set":
+        accessor()[op.field] = decode(op.value);
+        break;
+      case "setIndex":
+        accessor()[op.field][op.index] = decode(op.value);
+        break;
       case "copy":
-        accessor()[op.field] = (w(getComponentByType(op.source.component)!, id(op.source.entity)) as any)[op.source.field];
+        accessor()[op.field] = (w(getComponentByType(op.source.component)!, id(op.source.entity)) as any)[
+          op.source.field
+        ];
         break;
       case "sum": {
         const a = accessor();
@@ -76,47 +120,71 @@ export function runner() {
         a[op.field] += b[op.field];
         break;
       }
-      case "query": return [...query()(w)];
-      case "peek": return query().peek(w);
-      case "queryHas": return query().has(w, id(op.entity));
+      case "query":
+        return [...query()(w)];
+      case "peek":
+        return query().peek(w);
+      case "queryHas":
+        return query().has(w, id(op.entity));
       case "sortQuery": {
         const members = query()(w);
         members.sort(op.descending ? (a, b) => b - a : (a, b) => a - b);
         return [...members];
       }
-      case "runSystem": getSystem(w, systems.get(op.name)!).runAll(w); break;
-      case "stepWorld": stepWorld(w); break;
-      case "stepWorldDraw": stepWorldDraw(w); break;
-      case "stepWorldTiming": stepWorldTiming(w); break;
-      case "clearWorldTiming": clearWorldTiming(w); break;
+      case "runSystem":
+        getSystem(w, systems.get(op.name)!).runAll(w);
+        break;
+      case "stepWorld":
+        stepWorld(w);
+        break;
+      case "stepWorldDraw":
+        stepWorldDraw(w);
+        break;
+      case "stepWorldTiming":
+        stepWorldTiming(w);
+        break;
+      case "clearWorldTiming":
+        clearWorldTiming(w);
+        break;
       case "snapshot": {
         if (op.component) return encode(snapshot(w, C, id(op.entity)));
         if (op.entity !== undefined) return encode(snapshot(w, id(op.entity)));
         return encode(snapshot(w));
       }
       case "serializeWorld": {
-        if (op.mode === "json") return save(op.as, {mode: "json", data: serializeWorld(SerialMode.JSON, w)});
-        if (op.mode === "base64") return save(op.as, {mode: "base64", data: serializeWorld(SerialMode.BASE64, w)});
-        const bytes = op.mode === "view" ? serializeWorldView(w, 8) : new Uint8Array(serializeWorld(SerialMode.BINARY, w));
-        return save(op.as, {mode: "binary", data: Base64.fromUint8Array(bytes)});
+        if (op.mode === "jsonText")
+          return save(op.as, { mode: "jsonText", data: JSON.stringify(serializeWorld(SerialMode.JSON, w)) });
+        if (op.mode === "json") return save(op.as, { mode: "json", data: serializeWorld(SerialMode.JSON, w) });
+        if (op.mode === "base64") return save(op.as, { mode: "base64", data: serializeWorld(SerialMode.BASE64, w) });
+        const bytes =
+          op.mode === "view" ? serializeWorldView(w, 8) : new Uint8Array(serializeWorld(SerialMode.BINARY, w));
+        return save(op.as, { mode: "binary", data: Base64.fromUint8Array(bytes) });
       }
-      case "createDeltaSerializer": serializers.set(op.as, createDeltaSerializer(w)); break;
-      case "resetDelta": serializers.get(op.serializer)!.reset(); break;
+      case "createDeltaSerializer":
+        serializers.set(op.as, createDeltaSerializer(w));
+        break;
+      case "resetDelta":
+        serializers.get(op.serializer)!.reset();
+        break;
       case "generateDelta": {
         const s = serializers.get(op.serializer)!;
         const bytes = op.view ? s.serializeView(8) : new Uint8Array(s.serialize());
-        return save(op.as, {mode: "binary", data: Base64.fromUint8Array(bytes)});
+        return save(op.as, { mode: "binary", data: Base64.fromUint8Array(bytes) });
       }
       case "deserializeWorld": {
-        const {mode, data} = op.payload ?? payloads.get(op.from)!;
-        const input = mode === "json" ? (op.payload ? decode(data) : data) : mode === "base64" ? data : Base64.toUint8Array(data);
+        const { mode, data } = op.payload ?? payloads.get(op.from)!;
+        let input = data;
+        if (mode === "binary") input = Base64.toUint8Array(data);
+        if (mode === "json" && op.payload) input = decode(data);
+        if (mode === "jsonText") input = JSON.parse(data);
         worlds.set(key, deserializeWorld(input, w));
         break;
       }
       case "applyDelta":
         applyDelta(Base64.toUint8Array((op.payload ?? payloads.get(op.from)!).data), w);
         break;
-      default: throw new Error(`unknown operation ${op.op}`);
+      default:
+        throw new Error(`unknown operation ${op.op}`);
     }
     return null;
   }

@@ -1,0 +1,37 @@
+[
+  {"op":"registerComponent","name":"Transform","fields":{"x":"number","y":"float32","vector":["float32",3],"tags":["string"],"caption":{"type":"string","default":"default"},"data":"object"}},
+  {"op":"registerComponent","name":"3"},
+  {"op":"registerComponent","name":"20"},
+  {"op":"createWorld","size":12},
+  {"op":"addEntity","as":"first"},
+  {"op":"addEntity","as":"second"},
+  {"op":"addComponent","entity":"first","component":"Transform","data":{
+    "x":0.000000123456789,"y":3.141592653589793,"vector":[0.1,0.2,0.3],"tags":["\b\t\r\n\f","Δ","👋"],
+    "caption":" escaped \" \\ / \u0000\u001f ","data":{"2":"a","17":"b","z":true,"nested":[0.000001,1e-7,1e20,1e21,5e-324,1.7976931348623157e308]}
+  }},
+  {"op":"addComponent","entity":"second","component":"Transform","data":{"x":0.000001,"vector":[1,2]}},
+  {"op":"addComponent","entity":"first","component":"20"},
+  {"op":"addComponent","entity":"second","component":"3"},
+  {"op":"query","components":["Transform"]},
+  {"op":"query","components":["20"]},
+  {"op":"query","components":["3"]},
+  {"op":"copy","entity":"second","component":"Transform","field":"data","source":{"entity":"first","component":"Transform","field":"data"}},
+  {"op":"stepWorld"},
+  {"op":"serializeWorld","mode":"jsonText","as":"hashInput"},
+  {"op":"deserializeWorld","world":"peer","from":"hashInput"},
+  {"op":"serializeWorld","mode":"jsonText","world":"peer","as":"peerHash","sameAs":"hashInput"},
+  {"op":"set","entity":"first","component":"Transform","field":"x","value":{"$":"nan"}},
+  {"op":"set","entity":"second","component":"Transform","field":"x","value":{"$":"-0"}},
+  {"op":"set","entity":"second","component":"Transform","field":"caption","value":{"$":"undefined"}},
+  {"op":"set","entity":"first","component":"Transform","field":"data","value":{
+    "omit":{"$":"undefined"},"lossy":[{"$":"undefined"},{"$":"nan"},{"$":"inf"},{"$":"-inf"},{"$":"hole"},{"$":"-0"}],
+    "map":{"$":"map","entries":[["x",1]]},"day":{"$":"date","ms":1672531200123}
+  }},
+  {"op":"serializeWorld","mode":"jsonText","as":"lossy"},
+  {"op":"deserializeWorld","world":"peer","from":"lossy"},
+  {"op":"snapshot","world":"peer"},
+  {"op":"set","entity":"first","component":"Transform","field":"caption","value":{"$":"utf16","units":[55296,10,92,57343,97]}},
+  {"op":"serializeWorld","mode":"jsonText","as":"surrogates"},
+  {"op":"deserializeWorld","world":"peer","from":"surrogates"},
+  {"op":"get","entity":"first","component":"Transform","field":"caption","world":"peer"}
+]

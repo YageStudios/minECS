@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
-import { compare, minimize } from "./compare.mjs";
+import { parseArgs, promisify } from "node:util";
+import { compare, minimize, traceText } from "./compare.mjs";
 import { compileReference } from "./reference.mjs";
 import { randomized, simulation } from "./generators/operations.mjs";
 
@@ -26,14 +26,19 @@ function count(name, fallback) {
   return value;
 }
 
-function buildRunner() {
+async function buildRunner() {
   const cwd = join(root, "../rust");
-  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd }));
-  const args = ["build", "--locked", "-p", "minecs-interop"];
+  const args = ["build", "--locked", "--message-format=json-render-diagnostics", "-p", "minecs-interop"];
   if (flags.extended) args.push("--release");
-  execFileSync("cargo", args, { cwd, stdio: "inherit" });
-  const binary = process.platform === "win32" ? "minecs-interop.exe" : "minecs-interop";
-  return join(metadata.target_directory, flags.extended ? "release" : "debug", binary);
+  const { stdout, stderr } = await promisify(execFile)("cargo", args, { cwd });
+  process.stderr.write(stderr);
+  const artifact = stdout
+    .trimEnd()
+    .split("\n")
+    .map(JSON.parse)
+    .find((message) => message.reason === "compiler-artifact" && message.target.name === "minecs-interop");
+  if (!artifact?.executable) throw new Error("Cargo did not report an interop executable");
+  return artifact.executable;
 }
 
 function* traces() {
@@ -52,7 +57,10 @@ function* traces() {
   if (flags.record) return;
   const seed = count("seed", 0);
   const steps = count("steps", flags.extended ? 500 : 100);
-  const seeds = count("random", flags.frames !== undefined ? 0 : flags.seed !== undefined ? 1 : flags.extended ? 64 : 4);
+  const seeds = count(
+    "random",
+    flags.frames !== undefined ? 0 : flags.seed !== undefined ? 1 : flags.extended ? 64 : 4,
+  );
   for (let i = 0; i < seeds; i++) {
     const current = seed + i;
     yield {
@@ -73,35 +81,11 @@ function* traces() {
   }
 }
 
-function validCandidate(ops) {
-  const worlds = new Set();
-  const components = new Set();
-  const aliases = new Set();
-  const serializers = new Set();
-  const payloads = new Set();
-  for (const op of ops) {
-    if (op.op === "registerComponent") components.add(op.name);
-    if (op.components?.some((c) => !components.has(c))) return false;
-    if (op.component && !components.has(op.component)) return false;
-    if (op.source && !components.has(op.source.component)) return false;
-    if (op.op === "createWorld" || op.op === "deserializeWorld") worlds.add(op.world ?? "main");
-    if (!op.op.startsWith("register") && !worlds.has(op.world ?? "main")) return false;
-    if (op.op === "addEntity") aliases.add(op.as);
-    for (const ref of [op.entity, op.other, op.source?.entity]) {
-      if (typeof ref === "string" && !aliases.has(ref)) return false;
-    }
-    if (op.op === "createDeltaSerializer") serializers.add(op.as);
-    if (op.serializer && !serializers.has(op.serializer)) return false;
-    if (op.op === "serializeWorld" || op.op === "generateDelta") payloads.add(op.as);
-    if (op.from && !payloads.has(op.from)) return false;
-    if (op.sameAs && !payloads.has(op.sameAs)) return false;
-  }
-  return true;
-}
-
 const make = await compileReference();
-const executable = !flags.record && buildRunner();
-let total = 0, countTraces = 0, crossed = 0;
+const executable = !flags.record && (await buildRunner());
+let total = 0,
+  countTraces = 0,
+  crossed = 0;
 for (const { label, operations, seed, recording, command } of traces()) {
   if (flags.record) {
     if (!recording) throw new Error("--record only regenerates the checked-in fixture suite");
@@ -116,15 +100,14 @@ for (const { label, operations, seed, recording, command } of traces()) {
   if (result.direction) {
     const failed = { label, seed, ...result };
     const dir = join(root, "reports/local");
-    mkdirSync(dir, {recursive:true});
-    writeFileSync(join(dir, label + ".failure.json"), JSON.stringify(failed, null, 2) + "\n");
-    console.error(JSON.stringify(failed, null, 2));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, label + ".failure.json"), traceText(failed, 2) + "\n");
+    console.error(traceText(failed, 2));
     if (command) {
       console.error(`Reproduce with node parity/run.mjs ${command}`);
-      const reduced = await minimize(operations, result, (ops) =>
-        validCandidate(ops) ? compare(ops, executable, make) : {});
+      const reduced = await minimize(operations, result, (ops) => compare(ops, executable, make));
       const path = join(dir, label + ".json");
-      writeFileSync(path, JSON.stringify(reduced, null, 2) + "\n");
+      writeFileSync(path, traceText(reduced, 2) + "\n");
       console.error(`Reduced to ${reduced.length} operations. Run node parity/run.mjs --fixture ${path}`);
     }
     process.exitCode = 1;

@@ -50,18 +50,30 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       const entity = action.entity ?? eid;
       const C = getComponentByType(action.component)!;
       switch (action.op) {
-        case "spawn": addComponent(w, C, addEntity(w), decode(action.data)); break;
-        case "addComponent": addComponent(w, C, entity, decode(action.data)); break;
-        case "removeComponent": removeComponent(w, C, entity); break;
-        case "removeEntity": removeEntity(w, entity); break;
-        case "increment": (w(C, entity) as any)[action.field] += action.value; break;
+        case "spawn":
+          addComponent(w, C, addEntity(w), decode(action.data));
+          break;
+        case "addComponent":
+          addComponent(w, C, entity, decode(action.data));
+          break;
+        case "removeComponent":
+          removeComponent(w, C, entity);
+          break;
+        case "removeEntity":
+          removeEntity(w, entity);
+          break;
+        case "increment":
+          (w(C, entity) as any)[action.field] += action.value;
+          break;
         case "query": {
           const q = defineQuery(action.components.map((n) => getComponentByType(n)!));
           events.push([name, "query", [...q(w)]]);
           break;
         }
-        case "throw": throw new Error(String(action.value));
-        default: throw new Error(`unknown system action ${action.op}`);
+        case "throw":
+          throw new Error(String(action.value));
+        default:
+          throw new Error(`unknown system action ${action.op}`);
       }
     }
   };
@@ -91,8 +103,8 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       run(w: World, eid: number) {
         events.push([name, "run", eid]);
         if (spec.implementation === "movement") {
-          const position = w(getComponentByType("Position")!, eid) as {x:number; y:number};
-          const velocity = w(getComponentByType("Velocity")!, eid) as {x:number; y:number};
+          const position = w(getComponentByType("Position")!, eid) as { x: number; y: number };
+          const velocity = w(getComponentByType("Velocity")!, eid) as { x: number; y: number };
           position.x += velocity.x;
           position.y += velocity.y;
         }
