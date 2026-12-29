@@ -92,7 +92,10 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
 - [x] Check narrow typed aliasing, explicit destruction and hook-only batches.
 - [x] Keep renderer queries read-only between steps, including manual
   renderers and missing component errors on live ids.
-- [ ] Re-run the complete matrix on the final tree and verify the distributable patch.
+- [x] Re-run the complete matrix and recheck all 26 saved development
+  failures individually, including the original negative-zero simulation.
+- [x] Verify the distributable patch in both directions at `01dec01` and
+  compare the applied tree with the committed files and executable bits.
 
 ## Build and verify
 
@@ -192,6 +195,11 @@ loop over modes, component kinds, capacities and seeds.
 | Seeded lockstep suites | 500 seeds in both the TypeScript fuzz suite (8 cases) and Rust reference suite (30 cases including the fuzz tests). |
 | Long replay | Seed 1,856, 256 random traces, 16 three-world traces and 100,000 frames. Passed 541,019 operations and 33,136 cross-loads each way. |
 | Packaging | npm dry run retained both JS and declaration outputs and excluded native sources and test reports. |
+
+The patch and incremental Git bundle are alternative delivery formats.
+Both use base commit `01dec01fc56e2d57162de881b36288f13ec05bb7`.
+The patch applies the final tree. The bundle also retains the intermediate
+commits used in the [benchmark comparisons](BENCHMARKS.md).
 
 To repeat the long replay or the larger run used during development, run
 these commands. The second also passed on the preceding build with
