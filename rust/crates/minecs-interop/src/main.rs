@@ -114,6 +114,26 @@ impl Runner {
                 };
                 world.apply_delta(&bytes)?;
             }
+            "getSystem" | "getSystemsByType" => {
+                return systems::inspect(&self.worlds[target.ok_or("unknown world")?].1, op);
+            }
+            "systemQuery" => {
+                let world = &mut self.worlds[target.ok_or("unknown world")?].1;
+                return Ok(json!(world.system_entities(string(op, "name")?)?));
+            }
+            "nullableTypedColumns" => {
+                let world = &self.worlds[target.ok_or("unknown world")?].1;
+                let mut fields = Vec::new();
+                for &cid in world.component_list() {
+                    let schema = world.schema(cid);
+                    for field in &schema.fields {
+                        if field.nullable && field.kind.numeric().is_some() {
+                            fields.push(format!("{}.{}", schema.name, field.name));
+                        }
+                    }
+                }
+                return Ok(json!(fields));
+            }
             _ => {
                 let world = &mut self.worlds[target.ok_or("unknown world")?].1;
                 return operations::apply(world, op, &mut self.aliases);

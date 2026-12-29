@@ -1,5 +1,5 @@
 use crate::{component_ids, generated::Movement, names, string, values::decode};
-use minecs::{Access, Result, System, SystemDescriptor, World};
+use minecs::{Access, Node, Result, System, SystemDescriptor, Value, World};
 use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,6 +17,7 @@ pub fn descriptor(op: &Json, events: Events) -> Result<SystemDescriptor> {
         movement: Cell::new(None),
     });
     system.depth = op["depth"].as_f64().unwrap_or_default();
+    system.category = op["category"].as_f64().unwrap_or_default();
     system.draw = op["draw"] == true;
     system.frame_mod = op["frameMod"].as_f64().unwrap_or(1.0);
     system.frame_mod_offset = op["frameModOffset"].as_f64().unwrap_or_default();
@@ -28,6 +29,27 @@ pub fn descriptor(op: &Json, events: Events) -> Result<SystemDescriptor> {
         };
     }
     Ok(system)
+}
+
+fn describe(world: &World, system: &Rc<dyn System>) -> Json {
+    let desc = world.system_descriptor(system).expect("bound system");
+    json!({
+        "name":desc.name, "category":desc.category, "depth":desc.depth, "queryKey":desc.query_key
+    })
+}
+
+pub fn inspect(world: &World, op: &Json) -> Result<Json> {
+    if op["op"] == "getSystem" {
+        let system = world.get_system(string(op, "name")?);
+        return Ok(system.as_ref().map_or(Json::Null, |s| describe(world, s)));
+    }
+    let groups = world.get_systems_by_type(string(op, "component")?);
+    Ok(Json::Array(
+        groups
+            .iter()
+            .map(|group| Json::Array(group.iter().map(|s| describe(world, s)).collect()))
+            .collect(),
+    ))
 }
 
 struct Scripted {
@@ -108,6 +130,24 @@ impl System for Scripted {
         self.events
             .borrow_mut()
             .push(json!([self.name, "cleanup", eid]));
+        if self.spec["implementation"] == "owned" {
+            // Yage keeps old column values available to the cleanup callback.
+            let owned = world.component_id("Owned")?;
+            let owner = world.component_id("Owner")?;
+            let Value::Object(list) = world.read(owned, eid, 0)? else {
+                return Err("missing owned list".into());
+            };
+            let Node::Array(children) = &*list.read() else {
+                return Err("invalid owned list".into());
+            };
+            for child in children {
+                let n = child.to_number()?;
+                let id = n as u32;
+                if f64::from(id) == n && world.entity_exists(id) {
+                    world.write(owner, id, 0, &Value::Null)?;
+                }
+            }
+        }
         self.actions("onCleanup", world, eid)
     }
     fn destroy(&self, _world: &mut World) -> Result<()> {

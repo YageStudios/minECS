@@ -264,7 +264,7 @@ fn typed_system_lookup_includes_manual_state_and_inactive_timing() -> Result<()>
 
 #[test]
 fn frames_use_javascript_addition_and_only_wrap_on_the_wire() -> Result<()> {
-    let mut registry = Registry::new();
+    let registry = Registry::new();
     let mut world = registry.world()?;
     let mut peer = registry.world()?;
     for (initial, next, encoded) in [

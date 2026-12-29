@@ -3,6 +3,7 @@ import {
   addEntity,
   defineQuery,
   DrawSystemImpl,
+  entityExists,
   getComponentByType,
   removeComponent,
   removeEntity,
@@ -28,11 +29,12 @@ export interface SystemSpec {
   name: string;
   components: string[];
   depth?: number;
+  category?: number;
   draw?: boolean;
   frameMod?: number;
   frameModOffset?: number;
   runEmpty?: boolean;
-  implementation?: "movement";
+  implementation?: "movement" | "owned";
   onRun?: Action[];
   onInit?: Action[];
   onCleanup?: Action[];
@@ -91,6 +93,14 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       }
       cleanup(w: World, eid: number) {
         events.push([name, "cleanup", eid]);
+        if (spec.implementation === "owned") {
+          const { owned } = w(getComponentByType("Owned")!, eid) as { owned: number[] };
+          for (const child of owned) {
+            if (!entityExists(w, child)) continue;
+            const relation = w(getComponentByType("Owner")!, child) as { owner: number | null };
+            relation.owner = null;
+          }
+        }
         act(w, eid, spec.onCleanup);
       }
       destroy() {
@@ -112,6 +122,11 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       }
     },
   }[name];
-  System(0, ...components.map((n) => getComponentByType(n)!))(S);
+  System(spec.category ?? 0, ...components.map((n) => getComponentByType(n)!))(S);
   return S;
+}
+
+export function describe(system: SystemImpl) {
+  const { name, category, depth, queryKey } = system.constructor as typeof SystemImpl;
+  return { name, category, depth, queryKey };
 }

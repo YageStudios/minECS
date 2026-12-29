@@ -54,7 +54,9 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | Operations | Inputs |
 | --- | --- |
 | `registerComponent` | `name`, optional `category`, ordered `fields`. The [column trace](fixtures/columns.json) demonstrates scalars, arrays, entity references, enums, nested schemas, maps, defaults, required and nullable values. Use `nullable: true` for `@type(...) @nullable()` or `nullable: "aboveType"` for [the reverse order](fixtures/nullable-order.json). |
-| `registerSystem` | `name`, `components`, optional `draw`, `depth`, `runEmpty`, `frameMod`, `frameModOffset`, `onRun`, `onInit`, `onCleanup`. The [iteration trace](fixtures/iteration.json) shows conditional actions and structural mutation. |
+| `registerSystem` | `name`, `components`, optional `category`, `draw`, `depth`, `runEmpty`, `frameMod`, `frameModOffset`, `onRun`, `onInit`, `onCleanup`. The [iteration trace](fixtures/iteration.json) shows conditional actions and structural mutation. |
+| `getSystem`, `getSystemsByType`, `systemQuery` | Look up a system or execute its query by `name`. Grouped lookup takes `component` and returns descriptor groups in public order. |
+| `nullableTypedColumns` | List typed columns for which Yage rejects nullable metadata. |
 | `createWorld`, `deleteWorld` | Creation accepts optional `size`, `components`, `systems`. |
 | `addEntity`, `removeEntity`, `entityExists` | Creation accepts `as`. Other operations use `entity`. |
 | `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data` and `reset`. |
@@ -70,6 +72,8 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 The [movement fixture](fixtures/movement.json) selects the [decorated TypeScript classes](typescript/movement.ts) and [generated-style Rust descriptors and typed handles](../rust/crates/minecs-interop/src/generated.rs). Reads precede writes, so both same-entity and distinct-entity sums work without simultaneous mutable references. The trace uses hand-authored representative output. It does not invoke a transpiler.
 
 The [state hash fixture](fixtures/yage-state-hash.json) checks the algorithm in [Yage’s StateHash.ts at b932ce7](https://github.com/YageStudios/yage/blob/b932ce74d3e2094145a0fe94d078b9de422926c8/engine/game/StateHash.ts) against this checkout of minECS. Both adapters take the JSON world, overwrite `queryMap` with `{}` and `dirtyQueries` with `[]`, then hash UTF-8 JSON text with two wrapping 32-bit FNV-1a lanes. The [TypeScript](typescript/state-hash.ts) and [Rust](../rust/crates/minecs-interop/src/state_hash.rs) adapters compute independent 16-digit hexadecimal results. A lazy query normally leaves the hash unchanged. Integer-like query keys can cause minECS to include `queryOrder`, which survives Yage’s projection and changes the hash. This test runs the hashing algorithm in isolation from the game.
+
+The [dispatch case](fixtures/yage-dispatch.json) checks the metadata used by Yage's category and per-entity lookup. It distinguishes lazy membership from committed results and includes world-specific system selection. The [ownership case](fixtures/yage-owned.json) mirrors the cleanup in Yage's [Owned system](https://github.com/YageStudios/yage/blob/b932ce74d3e2094145a0fe94d078b9de422926c8/engine/systems/core/Owned.ts) with a 10,000-slot world, JSON restore and delta peer.
 
 ### Older producers
 

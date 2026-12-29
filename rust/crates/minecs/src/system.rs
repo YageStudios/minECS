@@ -231,10 +231,37 @@ impl World {
         system.downcast().ok()
     }
 
+    /// Borrow the renderer registered by [SystemDescriptor::draw].
+    pub fn get_draw_system_as<S: DrawSystem>(&self, name: &str) -> Option<&S> {
+        let system: &dyn Any = self.systems[self.find_system(name)?].system.as_ref();
+        system.downcast_ref::<Draw<S>>().map(|draw| &draw.0)
+    }
+
+    /// Resolve the metadata of a handle returned by [Self::get_systems_by_type].
+    /// Instances from other worlds have independent state and are not recognized.
+    pub fn system_descriptor(&self, system: &Rc<dyn System>) -> Option<&SystemDescriptor> {
+        self.systems
+            .iter()
+            .find(|s| self.exposes_system(s) && Rc::ptr_eq(&s.system, system))
+            .map(|s| &s.descriptor)
+    }
+
     /// The bound query includes pending removals. Use Query::peek for draw order.
     pub fn system_query(&self, name: &str) -> Option<&crate::Query> {
         let instance = &self.systems[self.find_system(name)?];
         self.queries.get(instance.query)
+    }
+
+    /// Execute a bound system's query, committing pending exits in simulation.
+    /// Use this before testing membership for events dispatched between steps.
+    pub fn system_entities(&mut self, name: &str) -> Result<&[u32]> {
+        let query = self.systems[self.system_index(name)?].query;
+        if self.drawing {
+            self.draw_result = self.queries[query].peek();
+            return Ok(&self.draw_result);
+        }
+        self.commit_removals();
+        Ok(&self.queries[query].members.dense)
     }
 
     /// Preserves the historical nested groups by query key, in system registration order.

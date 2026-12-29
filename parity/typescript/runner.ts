@@ -13,6 +13,8 @@ import {
   entityExists,
   getComponentByType,
   getSystem,
+  getSystemsByType,
+  type SystemImpl,
   hasComponent,
   isComponentRegistered,
   removeComponent,
@@ -29,7 +31,7 @@ import {
 import { encode, decode } from "./values";
 import { registerMovementComponent } from "./movement";
 import { registerComponent } from "./schema";
-import { registerSystem, type Events, type SystemSpec } from "./systems";
+import { describe, registerSystem, type Events, type SystemSpec } from "./systems";
 import { observe } from "./observe";
 import { hashWorldState } from "./state-hash";
 
@@ -133,6 +135,31 @@ export function runner() {
         const members = query()(w);
         members.sort(op.descending ? (a, b) => b - a : (a, b) => a - b);
         return [...members];
+      }
+      case "getSystem": {
+        const system = getSystem(w, systems.get(op.name)!);
+        return system ? describe(system) : null;
+      }
+      case "getSystemsByType": {
+        // The public signature is flat, but the runtime returns one array per query.
+        const groups = getSystemsByType(w, op.component) as unknown as SystemImpl[][];
+        return groups.map((group) => group.map(describe));
+      }
+      case "systemQuery": {
+        const system = getSystem(w, systems.get(op.name)!);
+        return [...system.query(w)];
+      }
+      case "nullableTypedColumns": {
+        const fields: string[] = [];
+        for (const component of w.componentMap.keys()) {
+          for (const key of Object.keys(component.primativesSchema ?? {})) {
+            const types = component.schema?.properties?.[key]?.type;
+            if (types === "null" || (Array.isArray(types) && types.includes("null"))) {
+              fields.push(component.type + "." + key);
+            }
+          }
+        }
+        return fields;
       }
       case "runSystem":
         getSystem(w, systems.get(op.name)!).runAll(w);
