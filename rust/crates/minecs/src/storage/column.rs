@@ -157,6 +157,12 @@ impl Column {
         Value::Object(view.clone())
     }
 
+    /// Inspect the identity of an existing fixed-array view without creating
+    /// a new alias or recording a mutable read for delta consumers.
+    pub fn cached_view(&self, eid: u32) -> Option<&Object> {
+        self.views.get(&eid)
+    }
+
     /// Fixed arrays are independent copies in raw reads and JSON payloads.
     pub fn read(&self, eid: u32) -> Value {
         if eid as usize >= self.capacity() {

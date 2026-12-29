@@ -104,6 +104,8 @@ export function runner() {
         break;
       case "get":
         return encode(accessor()[op.field]);
+      case "getIndex":
+        return encode(accessor()[op.field][op.index]);
       case "set":
         accessor()[op.field] = decode(op.value);
         break;

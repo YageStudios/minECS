@@ -53,12 +53,12 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 
 | Operations | Inputs |
 | --- | --- |
-| `registerComponent` | `name`, optional `category`, ordered `fields`. The [column trace](fixtures/columns.json) demonstrates scalars, arrays, entity references, enums, nested schemas, maps, defaults, required and nullable values. |
+| `registerComponent` | `name`, optional `category`, ordered `fields`. The [column trace](fixtures/columns.json) demonstrates scalars, arrays, entity references, enums, nested schemas, maps, defaults, required and nullable values. Use `nullable: true` for `@type(...) @nullable()` or `nullable: "aboveType"` for [the reverse order](fixtures/nullable-order.json). |
 | `registerSystem` | `name`, `components`, optional `draw`, `depth`, `runEmpty`, `frameMod`, `frameModOffset`, `onRun`, `onInit`, `onCleanup`. The [iteration trace](fixtures/iteration.json) shows conditional actions and structural mutation. |
 | `createWorld`, `deleteWorld` | Creation accepts optional `size`, `components`, `systems`. |
 | `addEntity`, `removeEntity`, `entityExists` | Creation accepts `as`. Other operations use `entity`. |
 | `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data` and `reset`. |
-| `get`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed edits take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
+| `get`, `getIndex`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed operations take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
 | `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
 | `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem` | Manual execution accepts the system `name`. |
 | `snapshot` | Whole world by default, or supply `entity` and optionally `component`. |

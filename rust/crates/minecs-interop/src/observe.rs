@@ -1,5 +1,5 @@
 use crate::values::Encoder;
-use minecs::{Result, World};
+use minecs::{Result, Value, World};
 use serde_json::{Map, Value as Json, json};
 
 pub fn observe(world: &World) -> Result<Json> {
@@ -14,9 +14,15 @@ pub fn observe(world: &World) -> Result<Json> {
         let schema = world.schema(cid);
         for (field, key) in schema.fields.iter().enumerate() {
             let mut entries = Vec::new();
+            let column = &world.component(cid)?.store.columns[field];
             for eid in 0..world.entity_cursor() {
-                // Avoid dirty marks from accessor reads, including dead slots.
-                entries.push(encoder.encode(&world.read_raw(cid, eid, field)?));
+                // A dynamic field can alias this exact fixed-array view.
+                // Observation must neither create a new view nor mark it dirty.
+                let value = match column.cached_view(eid) {
+                    Some(view) => Value::Object(view.clone()),
+                    None => world.read_raw(cid, eid, field)?,
+                };
+                entries.push(encoder.encode(&value));
             }
             values.insert(key.name.clone(), Json::Array(entries));
         }

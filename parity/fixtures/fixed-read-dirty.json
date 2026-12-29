@@ -1,0 +1,18 @@
+[
+  {"op":"registerComponent","name":"D","fields":{"v":["int8",2]}},
+  {"op":"createWorld","size":3},
+  {"op":"addEntity"},
+  {"op":"addComponent","component":"D","entity":0,"data":{"v":[1,2]}},
+  {"op":"createDeltaSerializer","as":"s"},
+  {"op":"generateDelta","serializer":"s","as":"baseline"},
+  {"op":"deserializeWorld","world":"peer","from":"baseline"},
+  {"op":"getIndex","component":"D","entity":0,"field":"v","index":1},
+  {"op":"serializeWorld","mode":"binary","as":"full"},
+  {"op":"generateDelta","serializer":"s","as":"delta"},
+  {"op":"applyDelta","world":"peer","from":"delta"},
+  {"op":"getIndex","component":"D","entity":0,"field":"v","index":4},
+  {"op":"serializeWorld","mode":"binary","as":"full2"},
+  {"op":"generateDelta","serializer":"s","as":"again"},
+  {"op":"applyDelta","world":"peer","from":"again"},
+  {"op":"getIndex","component":"D","entity":3,"field":"v","index":0}
+]

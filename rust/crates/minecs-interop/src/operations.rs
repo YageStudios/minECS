@@ -2,7 +2,7 @@ use crate::{
     component_ids, generated, string,
     values::{Encoder, decode},
 };
-use minecs::{FieldType, Result, World};
+use minecs::{FieldType, Result, Value, World};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
@@ -24,6 +24,29 @@ fn access(world: &mut World, op: &Json, aliases: &HashMap<String, u32>) -> Resul
     let field = world.schema(cid).field_index(key).ok_or("unknown field")?;
     match string(op, "op")? {
         "get" => return Ok(Encoder::default().encode(&world.read(cid, eid, field)?)),
+        "getIndex" => {
+            let index = op["index"].as_u64().ok_or("expected a numeric index")? as usize;
+            let kind = &world.schema(cid).fields[field].kind;
+            let item = if matches!(kind, FieldType::Fixed(..)) && kind.numeric().is_some() {
+                world
+                    .read_element(cid, eid, field, index)?
+                    .map(Value::Number)
+            } else {
+                let value = world.read(cid, eid, field)?;
+                if matches!(value, Value::Undefined | Value::Null) {
+                    let name = if value == Value::Null {
+                        "null"
+                    } else {
+                        "undefined"
+                    };
+                    return Err(format!(
+                        "Cannot read properties of {name} (reading '{index}')"
+                    ));
+                }
+                value.get(&index.to_string())
+            };
+            return Ok(Encoder::default().encode(&item.unwrap_or(Value::Undefined)));
+        }
         "set" => world.write(cid, eid, field, &decode(&op["value"])?)?,
         "setIndex" => {
             let value = decode(&op["value"])?;
@@ -69,7 +92,7 @@ pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -
             }
             return Ok(json!(eid));
         }
-        "get" | "set" | "setIndex" | "sum" | "copy" => {
+        "get" | "getIndex" | "set" | "setIndex" | "sum" | "copy" => {
             return access(world, op, aliases);
         }
         "hashWorldState" => return Ok(Json::String(crate::state_hash::hash_world_state(world)?)),

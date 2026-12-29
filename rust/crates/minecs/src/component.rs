@@ -295,10 +295,33 @@ impl World {
         self.set_number(key.component, eid, key.field, value.to_number());
     }
 
-    /// Read an element of a fixed array at a valid slot. Excess indices return NaN.
+    /// Inspect a fixed array without marking it for deltas. Excess indices
+    /// return NaN. Use [Self::read_element] for a TypeScript accessor read.
     pub fn element(&self, cid: usize, eid: u32, field: usize, index: usize) -> f64 {
         self.components[cid].as_ref().unwrap().store.columns[field].get(eid, index)
     }
+
+    /// Read a fixed numeric field as `world(C, eid).field[index]` without
+    /// creating a view. Even reading an absent element marks the array,
+    /// because the TypeScript getter exposes a mutable view to the caller.
+    pub fn read_element(
+        &mut self,
+        cid: usize,
+        eid: u32,
+        field: usize,
+        index: usize,
+    ) -> Result<Option<f64>> {
+        let col = self.component(cid)?.store.columns.get(field);
+        let Some(col) = col.filter(|c| c.is_fixed() && (eid as usize) < c.capacity()) else {
+            return Err(format!(
+                "Cannot read properties of undefined (reading '{index}')"
+            ));
+        };
+        let result = (index < col.length()).then(|| col.get(eid, index));
+        self.tracking.mark(cid, field, eid);
+        Ok(result)
+    }
+
     /// Store an element of a fixed array and notify consumers. Excess indices are ignored.
     pub fn set_element(&mut self, cid: usize, eid: u32, field: usize, index: usize, value: f64) {
         self.components[cid].as_mut().unwrap().store.columns[field].set(eid, index, value);
