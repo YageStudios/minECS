@@ -27,3 +27,6 @@ coverage/
 
 
 vite.config.js.timestamp*
+rust/
+parity/
+.github/

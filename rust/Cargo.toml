@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/minecs", "crates/minecs-interop"]
+
+[workspace.package]
+version = "0.2.5"
+edition = "2024"
+rust-version = "1.85"
+license = "MPL-2.0"
+repository = "https://github.com/YageStudios/minECS"
+
+[workspace.dependencies]
+base64 = "0.22"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

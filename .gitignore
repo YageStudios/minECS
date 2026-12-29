@@ -30,3 +30,5 @@ coverage/
 vite.config.js.timestamp*
 
 .npmrc
+/rust/target/
+/parity/reports/local/

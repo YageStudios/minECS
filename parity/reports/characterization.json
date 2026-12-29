@@ -1,0 +1,231 @@
+{
+  "initial": [
+    [
+      "single",
+      "init",
+      0
+    ],
+    [
+      "draw",
+      "init",
+      0
+    ],
+    [
+      "pair",
+      "init",
+      0
+    ],
+    [
+      "single",
+      "init",
+      1
+    ],
+    [
+      "draw",
+      "init",
+      1
+    ],
+    [
+      "pair",
+      "init",
+      1
+    ],
+    [
+      "single",
+      "init",
+      2
+    ],
+    [
+      "draw",
+      "init",
+      2
+    ],
+    [
+      "pair",
+      "init",
+      2
+    ],
+    [
+      "single",
+      "init",
+      3
+    ],
+    [
+      "draw",
+      "init",
+      3
+    ],
+    [
+      "pair",
+      "init",
+      3
+    ]
+  ],
+  "emptyFirst": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "pending": [
+    true,
+    [
+      0,
+      3,
+      2
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ]
+  ],
+  "afterDraw": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "reuse": [
+    4,
+    0
+  ],
+  "emptyAfter": [
+    3,
+    1,
+    2
+  ],
+  "leftovers": [
+    {
+      "entityId": 0,
+      "components": {
+        "A": {
+          "n": 0.5
+        }
+      }
+    },
+    {
+      "entityId": 2,
+      "components": {
+        "A": {
+          "n": 2.5
+        }
+      }
+    }
+  ],
+  "snapshot": {
+    "0": {},
+    "1": {
+      "A": {
+        "n": 1.5,
+        "type": "A"
+      },
+      "B": {
+        "type": "B"
+      }
+    },
+    "3": {
+      "A": {
+        "n": 3.5,
+        "type": "A"
+      },
+      "B": {
+        "type": "B"
+      }
+    },
+    "4": {}
+  },
+  "events": [
+    [
+      "pair",
+      "cleanup",
+      1,
+      1.5
+    ],
+    [
+      "single",
+      "cleanup",
+      1,
+      1.5
+    ],
+    [
+      "draw",
+      "cleanup",
+      1,
+      1.5
+    ],
+    [
+      "draw",
+      "run",
+      0
+    ],
+    [
+      "draw",
+      "run",
+      3
+    ],
+    [
+      "draw",
+      "run",
+      2
+    ],
+    [
+      "single",
+      "cleanup",
+      2,
+      2.5
+    ],
+    [
+      "draw",
+      "cleanup",
+      2,
+      2.5
+    ],
+    [
+      "pair",
+      "cleanup",
+      2,
+      2.5
+    ],
+    [
+      "single",
+      "cleanup",
+      0,
+      0.5
+    ],
+    [
+      "draw",
+      "cleanup",
+      0,
+      0.5
+    ],
+    [
+      "pair",
+      "cleanup",
+      0,
+      0.5
+    ],
+    [
+      "pair",
+      "run",
+      3
+    ],
+    [
+      "pair",
+      "run",
+      1
+    ],
+    [
+      "single",
+      "run",
+      3
+    ],
+    [
+      "single",
+      "run",
+      1
+    ]
+  ],
+  "jsonRequired": "Invalid schema for component C on entity 1"
+}
