@@ -73,10 +73,16 @@ impl DynamicSlots {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset_indices(&mut self) {
         self.index.fill(0);
         self.pages.clear();
-        self.extra.clear();
+        self.discard_overflow_indices();
+    }
+
+    pub fn discard_overflow_indices(&mut self) {
+        // JavaScript array indices end at 2^32 - 2. The last u32 is an
+        // ordinary property unaffected by Array.fill or setting length.
+        self.extra.retain(|(id, _)| *id == u32::MAX);
     }
 
     pub fn resize(&mut self, capacity: usize) {

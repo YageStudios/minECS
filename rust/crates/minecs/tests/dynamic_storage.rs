@@ -156,3 +156,124 @@ fn snapshots_and_deltas_preserve_aliases_residuals_reuse_and_unset_defaults() ->
     }
     Ok(())
 }
+
+#[test]
+fn late_dynamic_registration_survives_regrowth_and_disabled_id_reuse() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use minecs::WorldOptions;
+
+    // Recorded from src/index.ts at 01dec01. Both JSON and binary loads
+    // lead to the same three deltas despite changing the logical size.
+    let deltas = [
+        concat!(
+            "AAYBAgEAIQAAAAEAAgADAAQABQAGAAcACAAJAAoACwAMAA0ADgAPABAAEQASABMAFAAVABYAFwAY",
+            "ABkAGgAbABwAHQAeAB8AIAAAACEAIQAAAAQAAAAAAAIMTWFya2VyAAAAAAAAAAEITmFtZQAAAAAAAAAC",
+            "AAEITmFtZQACAA8AIAAACE5hbWUAAQAAAABAAAAAAAAAAAABAAAAAAAAAAAAAAABAAAAAgAPAAAAAgAQ",
+            "AAAAAAAAANUAAQABAAAAAwAPEAAEQAAAAAAAAAAAEAAAIA4BAQABAm4="
+        ),
+        "AAYCAgIhIQAAAAQAAAAAIQACAQAhAAACAQAhAAEAAQAAAAAAAABAAAEAAQAAAAIADxAABEAIAAAAAAAAACAOAQEAAQJu",
+        "AAYCAgMhIQAAAAQAAAAAIgEgIQABAAABAAAAAQAAAAEAIAAAAAIAAAAAAAA=",
+    ];
+    let mut registry = Registry::new();
+    registry.register(Schema::new("Marker"))?;
+    registry.register(Schema::new("Name").field(Field::new("meta", FieldType::Object)))?;
+    let source = |size| -> Result<_> {
+        let options = WorldOptions {
+            components: Some(vec!["Marker".into()]),
+            ..Default::default()
+        };
+        let mut w = registry.create_world(size, options)?;
+        for _ in 0..size {
+            w.add_entity()?;
+        }
+        Ok(w)
+    };
+
+    for mode in [SerialMode::Json, SerialMode::Binary] {
+        let mut host = source(33)?;
+        host.deserialize_world(&source(17)?.serialize_world(mode)?)?;
+        let data = Value::object([("meta", Value::object([("n", 1.into())]))]);
+        host.add_component(1, 16, &data, true)?;
+        let first = host.read(1, 16, 0)?;
+        let mut stream = DeltaSerializer::new();
+        let mut peer = registry.create_world(33, Default::default())?;
+        peer.load_binary(&stream.serialize(&mut host)?)?;
+        assert_eq!(peer.size(), 17);
+        assert_eq!(peer.read(1, 16, 0)?.get("n"), Some(1.into()));
+
+        host.deserialize_world(&source(33)?.serialize_world(mode)?)?;
+        let shared = Value::object([("n", 2.into())]);
+        for eid in [32, 15] {
+            host.add_component(1, eid, &Value::Undefined, true)?;
+            host.write(1, eid, 0, &shared)?;
+        }
+        assert_eq!(host.query(&[1])?, [15, 32]);
+        host.disable_component(1, 32)?;
+        let mut send =
+            |index: usize, host: &mut minecs::World, peer: &mut minecs::World| -> Result<()> {
+                let packet = stream.serialize(host)?;
+                assert_eq!(STANDARD.encode(&packet), deltas[index]);
+                peer.apply_delta(&packet)
+            };
+        send(0, &mut host, &mut peer)?;
+        assert_eq!(peer.size(), 33);
+        assert_eq!(peer.read(1, 16, 0)?, Value::Undefined);
+        assert_eq!(first.get("n"), Some(1.into()));
+        assert!(peer.read(1, 32, 0)?.same(&peer.read(1, 15, 0)?));
+        assert!(!peer.has_component(1, 32));
+        assert_eq!(peer.query(&[1])?, [15, 32]);
+
+        host.read(1, 15, 0)?.set("n", 3.into())?;
+        host.remove_entity(32)?;
+        send(1, &mut host, &mut peer)?;
+        assert_eq!(host.query(&[1])?, [15]);
+        assert_eq!(peer.query(&[1])?, [15]);
+        assert_eq!(peer.read(1, 32, 0)?.get("n"), Some(3.into()));
+
+        assert_eq!(host.add_entity()?, 32);
+        host.add_component(1, 32, &Value::Undefined, false)?;
+        send(2, &mut host, &mut peer)?;
+        assert_eq!(host.query(&[1])?, [15, 32]);
+        assert_eq!(peer.query(&[1])?, [15, 32]);
+        assert!(peer.read(1, 32, 0)?.same(&peer.read(1, 15, 0)?));
+        let text = host.serialize_json()?.stringify()?;
+        peer.load_json(&Value::parse_json(&text)?)?;
+        assert!(peer.read(1, 32, 0)?.same(&peer.read(1, 15, 0)?));
+        assert_eq!(host.serialize_binary()?, peer.serialize_binary()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_store_growth_truncates_only_array_indices_outside_the_new_length() -> Result<()> {
+    // src/Storage.ts assigns array.length on a mixed store. Slots 17 and
+    // 19 start in the same partial page, on opposite sides of the cutoff.
+    let schema = Schema::new("Data")
+        .field(Field::new("n", FieldType::Number))
+        .field(Field::new("label", FieldType::String));
+    let mut store = Store::new(&schema, 17)?;
+    for (id, value) in [
+        (16, "old"),
+        (17, "a"),
+        (19, "b"),
+        (32, "c"),
+        (u32::MAX, "max"),
+    ] {
+        store.columns[1].write(id, &Value::from(value))?;
+    }
+    assert!(store.resize(16).is_err());
+    assert_eq!(store.columns[1].read(19), "b".into());
+    store.resize(18)?;
+    let col = &store.columns[1];
+    assert_eq!(col.read(16), "old".into());
+    assert_eq!(col.read(17), "a".into());
+    assert_eq!(col.raw(19), None);
+    assert_eq!(col.raw(32), None);
+    assert_eq!(col.read(u32::MAX), "max".into());
+    store.resize(33)?;
+    let col = &store.columns[1];
+    assert_eq!(col.raw(19), Some(&Value::Undefined));
+    assert_eq!(col.raw(32), Some(&Value::Undefined));
+    assert_eq!(col.read(u32::MAX), "max".into());
+    Ok(())
+}

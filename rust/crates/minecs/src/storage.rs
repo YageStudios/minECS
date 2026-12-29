@@ -168,10 +168,13 @@ impl Store {
         Ok(())
     }
 
-    /// Restore zero and undefined storage across the entire store, without applying defaults.
+    /// Fill indexed storage with zero or undefined without applying defaults.
+    /// Snapshot loads use this operation. The dynamic property at u32::MAX
+    /// survives because it is outside JavaScript's array index range.
+    /// [Column::reset] also clears that property.
     pub fn reset(&mut self) {
         for column in &mut self.columns {
-            column.reset();
+            column.reset_indices();
         }
     }
 
@@ -183,7 +186,10 @@ impl Store {
     }
 
     /// Grow a low-level store while preserving all existing slots. World
-    /// capacity remains fixed once constructed.
+    /// capacity remains fixed once constructed. Mixed stores set dynamic
+    /// arrays to the new length, deleting ordinary indices beyond it.
+    /// The reference skips this step on dynamic-only stores. Rust still
+    /// grows their logical capacity and preserves out-of-range properties.
     pub fn resize(&mut self, capacity: usize) -> Result<()> {
         if self.is_tag() {
             return Ok(());
@@ -201,8 +207,12 @@ impl Store {
         if let Some(layout) = &self.layout {
             return layout.resize(&mut self.columns, capacity);
         }
+        let set_array_lengths = self.columns.iter().any(|column| column.kind().is_some());
         for column in &mut self.columns {
             column.resize(capacity);
+            if set_array_lengths {
+                column.discard_overflow_indices();
+            }
         }
         Ok(())
     }

@@ -347,7 +347,8 @@ impl Column {
         }
     }
 
-    /// Clear an allocated row, retaining any outstanding fixed-array view.
+    /// Clear one row, retaining any outstanding fixed-array view. An explicit
+    /// reset outside capacity removes that dynamic property, even at u32::MAX.
     pub fn reset_for(&mut self, eid: u32) {
         let i = eid as usize;
         match &mut self.data {
@@ -360,11 +361,26 @@ impl Column {
         }
     }
 
-    /// Restore zero or undefined contents without invalidating fixed-array views.
+    /// Clear all rows and dynamic properties, including u32::MAX. Fixed-array
+    /// views remain valid. Use [Store::reset](crate::Store::reset) to reproduce
+    /// a snapshot load's JavaScript array fill.
     pub fn reset(&mut self) {
+        self.reset_indices();
+        if let Data::Dynamic(slots) = &mut self.data {
+            slots.reset_for(u32::MAX);
+        }
+    }
+
+    pub(super) fn reset_indices(&mut self) {
         match &mut self.data {
             Data::Typed(values) => values.reset(0..values.len()),
-            Data::Dynamic(slots) => slots.reset(),
+            Data::Dynamic(slots) => slots.reset_indices(),
+        }
+    }
+
+    pub(super) fn discard_overflow_indices(&mut self) {
+        if let Data::Dynamic(slots) = &mut self.data {
+            slots.discard_overflow_indices();
         }
     }
 

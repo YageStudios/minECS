@@ -1,0 +1,22 @@
+[
+  {"op":"registerComponent","name":"Data","fields":{"meta":"object","label":"string","x":"number"}},
+  {"op":"createWorld","size":17},
+  {"op":"addEntity","as":"alive"},
+  {"op":"addComponent","component":"Data","entity":"alive","data":{"meta":{"n":1}}},
+  {"op":"copy","component":"Data","entity":4294967295,"field":"meta","source":{"component":"Data","entity":"alive","field":"meta"}},
+  {"op":"set","component":"Data","entity":4294967295,"field":"label","value":"property"},
+  {"op":"set","component":"Data","entity":31,"field":"label","value":"index"},
+  {"op":"serializeWorld","mode":"binary","as":"binary"},
+  {"op":"setIndex","component":"Data","entity":4294967295,"field":"meta","index":"n","value":2},
+  {"op":"deserializeWorld","from":"binary"},
+  {"op":"get","component":"Data","entity":4294967295,"field":"meta"},
+  {"op":"get","component":"Data","entity":4294967295,"field":"label"},
+  {"op":"get","component":"Data","entity":31,"field":"label"},
+  {"op":"set","component":"Data","entity":17,"field":"meta","value":{"n":3}},
+  {"op":"serializeWorld","mode":"json","as":"json"},
+  {"op":"deserializeWorld","from":"json"},
+  {"op":"get","component":"Data","entity":17,"field":"meta"},
+  {"op":"get","component":"Data","entity":4294967295,"field":"meta"},
+  {"op":"deserializeWorld","from":"binary","world":"peer"},
+  {"op":"get","component":"Data","entity":4294967295,"field":"label","world":"peer"}
+]
