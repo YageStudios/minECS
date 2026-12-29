@@ -247,27 +247,47 @@ fn write_numeric(
     let baseline = plan.pending.is_none();
     let mut count = 0;
     if !column.is_fixed() {
-        // A full snapshot compares every field to an empty store. Reading the
-        // native number slice directly avoids per-entity type dispatch in sparse
-        // worlds. Bit comparison omits +0 while retaining -0 and every NaN.
-        if let (None, Some(TypedArray::F64(numbers))) = (
-            plan.pending,
-            column
-                .typed_data()
-                .filter(|values| values.len() >= plan.limit as usize),
-        ) {
-            for (eid, &n) in numbers[..plan.limit as usize].iter().enumerate() {
-                if n.to_bits() == 0 {
-                    continue;
+        // Use direct slices when both columns span every candidate id.
+        // A late registration after a smaller load may need the fallback
+        // below, which also models reads past the end of a typed array.
+        let limit = plan.limit as usize;
+        if let Some(TypedArray::F64(numbers)) = column.typed_data().filter(|v| v.len() >= limit) {
+            if baseline {
+                // Newly allocated shadow pages read as zero. Only touch
+                // them when writing a nonzero scalar, including -0.
+                for (eid, &n) in numbers[..limit].iter().enumerate() {
+                    if n.to_bits() == 0 {
+                        continue;
+                    }
+                    write_index(out, eid as u32, plan.wide);
+                    out.extend_from_slice(&n.to_be_bytes());
+                    if let Some(p) = &mut previous {
+                        p.set_number(eid as u32, n);
+                    }
+                    count += 1;
                 }
-                write_index(out, eid as u32, plan.wide);
-                out.extend_from_slice(&n.to_be_bytes());
-                if let Some(p) = &mut previous {
-                    p.set_number(eid as u32, n);
-                }
-                count += 1;
+                return count;
             }
-            return count;
+            if let Some(old) = previous
+                .as_deref_mut()
+                .and_then(Column::scalar_f64_mut)
+                .filter(|v| v.len() >= limit)
+            {
+                // Dirty ids can repeat when one peer falls behind. Update
+                // the shadow before inspecting the next candidate.
+                for eid in plan.candidates(ids) {
+                    let n = numbers[eid as usize];
+                    let saved = &mut old[eid as usize];
+                    if !force && same_number(n, *saved) {
+                        continue;
+                    }
+                    write_index(out, eid, plan.wide);
+                    out.extend_from_slice(&n.to_be_bytes());
+                    *saved = n;
+                    count += 1;
+                }
+                return count;
+            }
         }
         for eid in plan.candidates(ids) {
             let n = column.number(eid);

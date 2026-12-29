@@ -98,6 +98,14 @@ impl Column {
         }
     }
 
+    // A numeric shadow is private to one delta stream. It never owns live views.
+    pub(crate) fn scalar_f64_mut(&mut self) -> Option<&mut [f64]> {
+        match &mut self.data {
+            Data::Typed(TypedArray::F64(values)) if !self.fixed => Some(values),
+            _ => None,
+        }
+    }
+
     /// Numbers per entity, or zero for a dynamic field.
     pub const fn length(&self) -> usize {
         self.length

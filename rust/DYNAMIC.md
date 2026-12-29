@@ -62,9 +62,8 @@ for variant in dense lazy; do
   git archive 3d0ac1f rust | tar -x -C "$profile/$variant"
   cp "$src/tests/dynamic_benchmark.rs" "$profile/$variant/$src/tests/"
 done
-cp "$src/src/storage/column.rs" "$profile/lazy/$src/src/storage/"
-mkdir -p "$profile/lazy/$src/src/storage/column"
-cp "$src/src/storage/column/dynamic.rs" "$profile/lazy/$src/src/storage/column/"
+git archive ccef56d "$src/src/storage/column.rs" "$src/src/storage/column/dynamic.rs" \
+  | tar -x -C "$profile/lazy"
 for variant in dense lazy; do
   CARGO_TARGET_DIR="$profile/$variant/out" cargo test --locked --release \
     --manifest-path "$profile/$variant/rust/Cargo.toml" -p minecs --test dynamic_benchmark --no-run
