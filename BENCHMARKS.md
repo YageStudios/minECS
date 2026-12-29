@@ -1,10 +1,9 @@
 # minECS measurements
 
-At 50,000 entities the movement and health systems took **67.20 ms in
-Rust and 237.29 ms in TypeScript for 100 steps**. Rust's general component
-insertion still took longer than V8's in that run. A generated constructor
-added 50,000 positions in 0.80 ms, compared with 3.97 ms for the Rust
-dynamic API and 3.42 ms for the TypeScript API. All numbers below are
+At 50,000 entities the movement and health systems took **79.26 ms in
+Rust and 270.96 ms in TypeScript for 100 steps**. A generated constructor
+added 50,000 positions in 0.87 ms, compared with 4.14 ms for the Rust
+dynamic API and 4.59 ms for the TypeScript API. All numbers below are
 local measurements. Results vary with the allocator, runtime and host load.
 
 ## Reproduction and methodology
@@ -43,41 +42,42 @@ npm run test:stress:parity
 
 ## Basic workload
 
-The [raw samples](parity/reports/benchmarks.json) include all four sizes.
+The [raw samples](parity/reports/benchmarks.json) use the runtime at
+`6ba85e3` and include all four sizes.
 The last column uses the same driver on the [earlier Rust runtime](parity/reports/before-optimization.json)
 at `3d0ac1f`. The comparison holds the generated modules constant. Both
 runs include the general API and a separate generated path.
 
 | Measurement | TS 1k | Rust 1k | TS 50k | Rust 50k | Earlier Rust 50k |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `world` | 0.25486 | 0.00389 | 1.76832 | 0.05318 | 0.31540 |
-| `addEntity` | 0.01616 | 0.00358 | 0.74785 | 0.15814 | 0.16102 |
-| `removeBare` | 0.08064 | 0.01562 | 2.50447 | 0.79353 | 0.75471 |
-| `addPosition` | 0.18128 | 0.08031 | 3.42174 | 3.97158 | 6.34472 |
-| `addTwo` | 0.26521 | 0.18282 | 8.04161 | 8.71565 | 13.04419 |
-| `addNumeric` | 0.23035 | 0.01629 | 3.51630 | 0.79522 | 0.80869 |
-| `addNumericTwo` | 0.68331 | 0.04798 | 8.10680 | 2.32841 | 2.36116 |
-| `defineQuery` | 0.00772 | 0.00025 | 0.01745 | 0.00045 | 0.00058 |
-| `queryFirst` | 0.04355 | 0.00533 | 1.21688 | 0.20525 | 0.21376 |
-| `queryIterate` | 0.04439 | 0.01019 | 2.94216 | 0.46100 | 0.31163 |
-| `queryHas` | 0.01874 | 0.00393 | 0.79408 | 0.18387 | 0.18443 |
-| `hasComponent` | 0.01648 | 0.00032 | 0.66742 | 0.01391 | 0.01392 |
-| `entityExists` | 0.01157 | 0.00116 | 0.42649 | 0.05493 | 0.04601 |
-| `read` | 0.04900 | 0.00142 | 0.57149 | 0.06406 | 0.19307 |
-| `write` | 0.01891 | 0.00174 | 0.39765 | 0.08286 | 0.21752 |
-| `readWrite` | 0.90369 | 0.29527 | 53.40380 | 13.92005 | 14.00280 |
-| `generatedReadWrite` | 0.75444 | 0.28645 | 52.57632 | 13.87402 | 14.98665 |
-| `step` | 5.78884 | 1.35131 | 237.28665 | 67.20034 | 75.21138 |
-| `json` | 0.59525 | 0.86421 | — | — | — |
-| `loadJson` | 1.02911 | 0.76868 | — | — | — |
-| `binary` | 0.24409 | 0.04112 | 3.65905 | 1.74140 | 1.69812 |
-| `loadBinary` | 0.40820 | 0.06103 | 4.99776 | 2.97757 | 4.63592 |
-| `delta` | 0.02557 | 0.00182 | 0.18042 | 0.03149 | 0.04513 |
-| `applyDelta` | 0.02964 | 0.00654 | 0.28555 | 0.24553 | 0.25122 |
-| `removeComponent` | 0.10926 | 0.02821 | 3.11077 | 1.26507 | 1.28128 |
-| `removeEntity` | 0.20125 | 0.03949 | 6.40951 | 1.97101 | 2.01279 |
-| `recycle` | 0.00790 | 0.00164 | 0.25162 | 0.07882 | 0.07861 |
-| Peak RSS, MiB | 121.93 | 5.36 | 779.43 | 31.44 | 34.11 |
+| `world` | 0.11233 | 0.00398 | 2.48504 | 0.06308 | 0.31540 |
+| `addEntity` | 0.02236 | 0.00374 | 0.79088 | 0.16312 | 0.16102 |
+| `removeBare` | 0.07439 | 0.01673 | 2.74622 | 0.81204 | 0.75471 |
+| `addPosition` | 0.13654 | 0.08488 | 4.59346 | 4.14192 | 6.34472 |
+| `addTwo` | 0.31055 | 0.18896 | 10.10898 | 9.40412 | 13.04419 |
+| `addNumeric` | 0.14332 | 0.01672 | 3.52931 | 0.87173 | 0.80869 |
+| `addNumericTwo` | 0.46137 | 0.04972 | 12.29524 | 2.52572 | 2.36116 |
+| `defineQuery` | 0.00256 | 0.00021 | 0.01196 | 0.00059 | 0.00058 |
+| `queryFirst` | 0.04718 | 0.00513 | 2.11034 | 0.21669 | 0.21376 |
+| `queryIterate` | 0.03790 | 0.01052 | 4.30899 | 0.47902 | 0.31163 |
+| `queryHas` | 0.02318 | 0.00464 | 1.17321 | 0.24078 | 0.18443 |
+| `hasComponent` | 0.01566 | 0.00033 | 0.77162 | 0.01435 | 0.01392 |
+| `entityExists` | 0.01657 | 0.00119 | 0.75233 | 0.05682 | 0.04601 |
+| `read` | 0.02096 | 0.00141 | 0.71687 | 0.06648 | 0.19307 |
+| `write` | 0.02907 | 0.00179 | 0.69536 | 0.08590 | 0.21752 |
+| `readWrite` | 0.86604 | 0.29634 | 75.47636 | 15.01483 | 14.00280 |
+| `generatedReadWrite` | 0.76725 | 0.29007 | 56.35873 | 15.19134 | 14.98665 |
+| `step` | 6.15454 | 1.40276 | 270.96001 | 79.26117 | 75.21138 |
+| `json` | 0.26682 | 0.70085 | — | — | — |
+| `loadJson` | 0.62218 | 0.69640 | — | — | — |
+| `binary` | 0.24329 | 0.04006 | 3.97750 | 1.88844 | 1.69812 |
+| `loadBinary` | 0.26236 | 0.06346 | 5.54953 | 3.23691 | 4.63592 |
+| `delta` | 0.01945 | 0.00173 | 0.22331 | 0.03557 | 0.04513 |
+| `applyDelta` | 0.02372 | 0.00660 | 0.30958 | 0.26848 | 0.25122 |
+| `removeComponent` | 0.11853 | 0.02948 | 3.76068 | 1.39617 | 1.28128 |
+| `removeEntity` | 0.16106 | 0.04377 | 7.56405 | 2.12089 | 2.01279 |
+| `recycle` | 0.00677 | 0.00170 | 0.26048 | 0.08104 | 0.07861 |
+| Peak RSS, MiB | 119.43 | 5.33 | 771.23 | 31.82 | 34.11 |
 
 - The world contains six schemas and two systems. Entity allocation is
   timed separately. `removeBare` removes entities without components.
@@ -97,23 +97,33 @@ runs include the general API and a separate generated path.
   has 3,700,414 bytes and the delta has 50,048. The final stages remove
   velocity, remove every entity and allocate half the population again.
 
+The ranking for dynamic adds varied with scale and between runs. At 10,000
+entities Rust took longer than TypeScript on both dynamic operations.
+An earlier run at 50,000, before the direct renderer lookup correction,
+measured 3.97 ms in Rust versus 3.42 ms in TypeScript for position,
+8.72 versus 8.04 ms for the two additional components, and 67.20 versus
+237.29 ms for 100 steps. See `git show 4a2896b:parity/reports/benchmarks.json`.
+This variation also affects comparisons with the earlier Rust build,
+including the 75.21 versus 79.26 ms step measurements. The paired profiles
+below isolate individual implementation decisions.
+
 | Measurement | TS 5k | Rust 5k | TS 10k | Rust 10k |
 | --- | ---: | ---: | ---: | ---: |
-| `world` | 0.50680 | 0.01140 | 0.64890 | 0.01678 |
-| `addEntity` | 0.08926 | 0.01682 | 0.11297 | 0.03301 |
-| `addPosition` | 0.38617 | 0.40723 | 0.69291 | 0.81864 |
-| `addTwo` | 1.46530 | 1.02037 | 2.31073 | 1.76963 |
-| `addNumeric` | 0.43100 | 0.08055 | 0.72938 | 0.16042 |
-| `addNumericTwo` | 1.31544 | 0.24617 | 2.01036 | 0.47529 |
-| `queryIterate` | 0.15243 | 0.04728 | 0.52553 | 0.09355 |
-| `readWrite` | 5.71460 | 1.52235 | 10.12648 | 2.80630 |
-| `step` | 30.80742 | 7.50684 | 64.13986 | 13.55023 |
-| `binary` | 0.88015 | 0.23455 | 0.96066 | 0.35307 |
-| `loadBinary` | 1.59352 | 0.33593 | 1.56314 | 0.57395 |
-| `delta` | 0.05105 | 0.00596 | 0.06736 | 0.00790 |
-| `applyDelta` | 0.05430 | 0.02848 | 0.08954 | 0.05357 |
-| `removeEntity` | 0.68617 | 0.21318 | 1.41719 | 0.45490 |
-| Peak RSS, MiB | 199.14 | 6.70 | 259.71 | 9.07 |
+| `world` | 0.24972 | 0.01139 | 0.42206 | 0.01310 |
+| `addEntity` | 0.06594 | 0.01737 | 0.08914 | 0.03512 |
+| `addPosition` | 0.35787 | 0.42304 | 0.73666 | 0.84345 |
+| `addTwo` | 0.99872 | 0.96423 | 1.60794 | 1.88514 |
+| `addNumeric` | 0.52770 | 0.08476 | 0.76982 | 0.16790 |
+| `addNumericTwo` | 0.87484 | 0.26315 | 2.55888 | 0.49361 |
+| `queryIterate` | 0.17868 | 0.04972 | 0.52008 | 0.09658 |
+| `readWrite` | 4.89707 | 1.64283 | 8.93302 | 2.89954 |
+| `step` | 27.94867 | 8.20074 | 54.72054 | 14.13483 |
+| `binary` | 0.35853 | 0.24430 | 1.09359 | 0.35963 |
+| `loadBinary` | 0.67072 | 0.34137 | 1.33303 | 0.52813 |
+| `delta` | 0.03622 | 0.00471 | 0.05367 | 0.00751 |
+| `applyDelta` | 0.04782 | 0.03361 | 0.10053 | 0.05480 |
+| `removeEntity` | 0.90163 | 0.23596 | 1.34821 | 0.46252 |
+| Peak RSS, MiB | 195.70 | 6.69 | 256.64 | 8.91 |
 
 ## Mixed game and 350-schema workloads
 
@@ -131,27 +141,27 @@ case puts nine components on each of 800 entities in 2,400 slots and edits
 
 | Measurement | TS | Rust | Earlier Rust |
 | --- | ---: | ---: | ---: |
-| `spawnDespawnStep` (mixed 1,000) | 37.85962 | 8.37601 | 9.44138 |
-| `vectorBinary` (mixed 1,000) | 0.27571 | 0.06259 | 0.06185 |
-| `vectorLoad` (mixed 1,000) | 0.45617 | 0.08962 | 0.13632 |
-| `vectorChangeSend` (mixed 1,000) | 0.22813 | 0.01211 | 0.01272 |
-| `vectorApply` (mixed 1,000) | 0.04358 | 0.00714 | 0.00726 |
-| Peak RSS, MiB (mixed 1,000) | 199.12 | 6.63 | 7.55 |
-| `world350` (complex 1,000) | 6.00151 | 0.57866 | 0.93909 |
-| `populate350` (complex 1,000) | 27.25923 | 2.01356 | 3.91924 |
-| `tagStores` (complex 1,000) | 0.05256 | 0.00384 | 0.00352 |
-| `typedStores` (complex 1,000) | 4.05605 | 0.52213 | 0.49450 |
-| `mixedStores` (complex 1,000) | 0.51957 | 0.06420 | 0.45179 |
-| Peak RSS, MiB (complex 1,000) | 1,047.12 | 56.25 | 70.80 |
-| `world350` (complex 10,000) | 41.34780 | 3.84427 | 9.46107 |
-| Peak RSS, MiB (complex 10,000) | 1,338.88 | 76.07 | 99.48 |
-| `world350` (complex 50,000) | 145.10214 | 19.70450 | 38.25257 |
-| Peak RSS, MiB (complex 50,000) | 2,221.05 | 351.75 | 472.57 |
-| `binary350` (complex 800) | 2.64497 | 1.00826 | 1.08632 |
-| `load350` (complex 800) | 10.21094 | 2.10515 | 3.70949 |
-| `delta350` (complex 800) | 0.11512 | 0.06327 | 0.06323 |
-| `apply350` (complex 800) | 0.05574 | 0.04941 | 0.04916 |
-| Peak RSS, MiB (complex 800) | 840.76 | 61.36 | 70.36 |
+| `spawnDespawnStep` (mixed 1,000) | 42.93628 | 10.98649 | 9.44138 |
+| `vectorBinary` (mixed 1,000) | 0.27813 | 0.06685 | 0.06185 |
+| `vectorLoad` (mixed 1,000) | 0.48967 | 0.10413 | 0.13632 |
+| `vectorChangeSend` (mixed 1,000) | 0.18914 | 0.01338 | 0.01272 |
+| `vectorApply` (mixed 1,000) | 0.04653 | 0.00765 | 0.00726 |
+| Peak RSS, MiB (mixed 1,000) | 193.88 | 6.59 | 7.55 |
+| `world350` (complex 1,000) | 5.69001 | 0.81370 | 0.93909 |
+| `populate350` (complex 1,000) | 26.04235 | 2.60334 | 3.91924 |
+| `tagStores` (complex 1,000) | 0.07229 | 0.00357 | 0.00352 |
+| `typedStores` (complex 1,000) | 4.32728 | 0.67485 | 0.49450 |
+| `mixedStores` (complex 1,000) | 0.69227 | 0.08336 | 0.45179 |
+| Peak RSS, MiB (complex 1,000) | 1,055.74 | 56.23 | 70.80 |
+| `world350` (complex 10,000) | 56.01427 | 3.89565 | 9.46107 |
+| Peak RSS, MiB (complex 10,000) | 1,348.18 | 76.36 | 99.48 |
+| `world350` (complex 50,000) | 186.89363 | 22.94895 | 38.25257 |
+| Peak RSS, MiB (complex 50,000) | 2,215.57 | 351.46 | 472.57 |
+| `binary350` (complex 800) | 3.05008 | 1.25548 | 1.08632 |
+| `load350` (complex 800) | 13.54035 | 2.62224 | 3.70949 |
+| `delta350` (complex 800) | 0.13257 | 0.07231 | 0.06323 |
+| `apply350` (complex 800) | 0.07983 | 0.05342 | 0.04916 |
+| Peak RSS, MiB (complex 800) | 849.54 | 60.83 | 70.36 |
 
 ## Four million entities
 
@@ -174,16 +184,16 @@ The five subsequent steps are timed together.
 | Stage, ms | TS single | Rust single | Rust before, paired | Rust after, paired |
 | --- | ---: | ---: | ---: | ---: |
 | createWorld | 14.2 | 0.051 | 72.014 | 0.067 |
-| addEntity + components | 875.1 | 543.445 | 881.910 | 644.400 |
-| first query | 0.0 | 0.001 | 0.001 | 0.001 |
-| stepWorld x1 | 1653.8 | 17.954 | 24.079 | 21.838 |
-| stepWorld x5 | 105.6 | 89.953 | 120.114 | 114.211 |
-| serialize binary | 588.4 | 103.157 | 144.237 | 149.317 |
-| deserialize binary (new world) | 409.2 | 170.651 | 315.697 | 248.013 |
-| delta serializer first (full) frame | 548.6 | 205.923 | 287.649 | 307.158 |
-| remove 1000 entities | 1.5 | 0.036 | 0.052 | 0.042 |
-| delta frame after a step | 390.4 | 57.699 | 98.541 | 94.532 |
-| apply delta | 95.2 | 35.992 | 45.599 | 53.211 |
+| addEntity + components | 875.1 | 651.627 | 881.910 | 644.400 |
+| first query | 0.0 | 0.000 | 0.001 | 0.001 |
+| stepWorld x1 | 1653.8 | 18.654 | 24.079 | 21.838 |
+| stepWorld x5 | 105.6 | 107.531 | 120.114 | 114.211 |
+| serialize binary | 588.4 | 118.176 | 144.237 | 149.317 |
+| deserialize binary (new world) | 409.2 | 199.778 | 315.697 | 248.013 |
+| delta serializer first (full) frame | 548.6 | 234.277 | 287.649 | 307.158 |
+| remove 1000 entities | 1.5 | 0.053 | 0.052 | 0.042 |
+| delta frame after a step | 390.4 | 65.646 | 98.541 | 94.532 |
+| apply delta | 95.2 | 41.496 | 45.599 | 53.211 |
 | Peak RSS, MiB | — | — | 1,525.69 | 1,287.43 |
 
 The paired peak fell by 238 MiB, including another world for the replica.

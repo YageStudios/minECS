@@ -1,15 +1,15 @@
 Native minECS stress (4000000 entities)
 createWorld                                     0.051 ms
-addEntity + components                        543.445 ms
-first query                                     0.001 ms
-stepWorld x1                                   17.954 ms
-stepWorld x5                                   89.953 ms
-serialize binary                              103.157 ms
+addEntity + components                        651.627 ms
+first query                                     0.000 ms
+stepWorld x1                                   18.654 ms
+stepWorld x5                                  107.531 ms
+serialize binary                              118.176 ms
 Full bytes 184055096
-deserialize binary (new world)                170.651 ms
-delta serializer first (full) frame           205.923 ms
-remove 1000 entities                            0.036 ms
-delta frame after a step                       57.699 ms
+deserialize binary (new world)                199.778 ms
+delta serializer first (full) frame           234.277 ms
+remove 1000 entities                            0.053 ms
+delta frame after a step                       65.646 ms
 Delta bytes 71994204
-apply delta                                    35.992 ms
+apply delta                                    41.496 ms
 Verified replica bytes.
