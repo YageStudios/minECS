@@ -1,9 +1,11 @@
 //! Native worker transport. A single ordered command stream owns the simulation.
 //! Publish only completed changes, using the same wire format as network replicas.
-use crate::{DeltaSerializer, Result, World};
+mod values;
+use crate::{DeltaSerializer, FieldType, NumericType, Result, Value, World};
 use std::collections::HashSet;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
+use values::{Path, Shared, Slot};
 
 const CLOSED: &str = "minECS - worker disconnected";
 type Action = Box<dyn FnOnce(&mut World) -> Result<()> + Send>;
@@ -15,6 +17,9 @@ enum Command {
 struct Frame {
     bytes: Vec<u8>,
     changes: Vec<(String, u32)>,
+    links: Vec<(Path, Path)>,
+    skipped: Vec<Slot>,
+    error: Option<String>,
 }
 enum Reply {
     Published(Result<Frame>),
@@ -26,6 +31,10 @@ enum Reply {
 #[derive(Clone)]
 pub struct WorldPort(Sender<Command>);
 impl WorldPort {
+    /// Queue a change on the simulation thread. Captures must be transferable
+    /// to that thread. Construct dynamic values inside the closure. A successful
+    /// return means the change was queued. [WorldWorker::flush] reports errors
+    /// returned by the closure and publishes mutations made before an error.
     pub fn post(
         &self,
         change: impl FnOnce(&mut World) -> Result<()> + Send + 'static,
@@ -34,6 +43,7 @@ impl WorldPort {
             .send(Command::Change(Box::new(change)))
             .map_err(|_| CLOSED.into())
     }
+    /// Queue one simulation step, in order with earlier posted changes.
     pub fn step(&self) -> Result<()> {
         self.post(World::step)
     }
@@ -51,30 +61,86 @@ pub struct WorldWorker {
     changes: HashSet<(String, u32)>,
 }
 
-fn layout(world: &World) -> Vec<(String, String)> {
+/// The TypeScript handshake compares primitive layout and declared keys.
+/// Dynamic defaults may be heap objects, with identities local to a thread.
+#[derive(PartialEq, Eq)]
+struct ComponentLayout {
+    name: String,
+    properties: Vec<String>,
+    typed: Vec<(String, NumericType, Option<usize>)>,
+}
+
+fn layout(world: &World) -> Vec<ComponentLayout> {
     world
         .order
         .iter()
         .map(|&id| {
-            let s = world.schema(id);
-            (
-                s.name.clone(),
-                format!(
-                    "{:?}",
-                    s.fields
-                        .iter()
-                        .map(|f| (&f.name, &f.kind))
-                        .collect::<Vec<_>>()
-                ),
-            )
+            let schema = world.schema(id);
+            let properties = schema
+                .declared_fields()
+                .map(|field| field.name.clone())
+                .collect();
+            let typed = schema
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    let kind = field.kind.numeric()?;
+                    let width = match field.kind {
+                        FieldType::Fixed(_, length) => Some(length),
+                        _ => None,
+                    };
+                    Some((field.name.clone(), kind, width))
+                })
+                .collect();
+            ComponentLayout {
+                name: schema.name.clone(),
+                properties,
+                typed,
+            }
         })
         .collect()
 }
 
-fn publish(world: &mut World, serializer: &mut DeltaSerializer) -> Result<Frame> {
-    let bytes = serializer.serialize(world)?;
+fn publish(
+    world: &mut World,
+    serializer: &mut DeltaSerializer,
+    shared: &mut Shared,
+    mut error: Option<String>,
+) -> Result<Frame> {
+    let mut skipped = Vec::new();
+    let (bytes, links) = match serializer.serialize(world) {
+        Ok(bytes) => (bytes, shared.publish(world)),
+        Err(failure) => {
+            let invalid = values::invalid(world);
+            if invalid.is_empty() {
+                return Err(error.unwrap_or(failure));
+            }
+            error.get_or_insert(failure);
+            // Keep the prior page values of failed cells. Restore the source
+            // before reporting any error. Start a fresh baseline next time,
+            // including if a failed slot is subsequently set to undefined.
+            for &(slot, _) in &invalid {
+                slot.write(world, Value::Undefined)?;
+                skipped.push(slot);
+            }
+            serializer.reset();
+            let result = world
+                .serialize_binary()
+                .map(|bytes| (bytes, shared.publish(world)));
+            for (slot, value) in invalid {
+                slot.write(world, value)?;
+            }
+            result?
+        }
+    };
     let changes = std::mem::take(world.worker_events.as_mut().unwrap());
-    Ok(Frame { bytes, changes })
+    Ok(Frame {
+        bytes,
+        changes,
+        links,
+        skipped,
+        error,
+    })
 }
 
 impl WorldWorker {
@@ -117,8 +183,14 @@ impl WorldWorker {
                 }
                 world.worker_events = Some(Vec::new());
                 let mut serializer = DeltaSerializer::new();
+                let mut shared = Shared::default();
                 if publish_to
-                    .send(Reply::Published(publish(&mut world, &mut serializer)))
+                    .send(Reply::Published(publish(
+                        &mut world,
+                        &mut serializer,
+                        &mut shared,
+                        None,
+                    )))
                     .is_err()
                 {
                     return;
@@ -128,9 +200,13 @@ impl WorldWorker {
                         Command::Stop => break,
                         Command::Barrier => Reply::Barrier,
                         Command::Change(action) => {
-                            let update = action(&mut world)
-                                .and_then(|()| publish(&mut world, &mut serializer));
-                            Reply::Published(update)
+                            let error = action(&mut world).err();
+                            Reply::Published(publish(
+                                &mut world,
+                                &mut serializer,
+                                &mut shared,
+                                error,
+                            ))
                         }
                     };
                     if publish_to.send(reply).is_err() {
@@ -139,6 +215,15 @@ impl WorldWorker {
                 }
             })
             .map_err(|e| e.to_string())?;
+        // The page owns only draw instances, including manual draws. Rebind
+        // indices after filtering since multiple phases can share a query.
+        page.systems.retain(|instance| instance.descriptor.draw);
+        for query in &mut page.queries {
+            query.systems.clear();
+        }
+        for (index, instance) in page.systems.iter().enumerate() {
+            page.queries[instance.query].systems.push(index);
+        }
         page.drawing = true;
         let mut worker = Self {
             known: vec![Vec::new(); page.systems.len()],
@@ -152,12 +237,29 @@ impl WorldWorker {
         Ok(worker)
     }
 
+    /// Borrow the most recently received page state. A draw or [Self::flush]
+    /// receives pending simulation updates. Mutate and serialize the world on
+    /// the simulation thread using [Self::post].
+    ///
+    /// ```compile_fail
+    /// fn invalid(worker: &minecs::WorldWorker) {
+    ///     worker.world().add_entity().unwrap();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// fn invalid(worker: &minecs::WorldWorker) {
+    ///     worker.world().serialize_binary().unwrap();
+    /// }
+    /// ```
     pub fn world(&self) -> &World {
         &self.page
     }
+    /// Obtain a cloneable sender bound to this simulation.
     pub fn port(&self) -> WorldPort {
         self.port.clone()
     }
+    /// Submit a simulation command through this worker's [WorldPort::post].
     pub fn post(
         &self,
         change: impl FnOnce(&mut World) -> Result<()> + Send + 'static,
@@ -170,13 +272,30 @@ impl WorldWorker {
     }
 
     fn apply(&mut self, frame: Frame) -> Result<()> {
+        let retained = frame
+            .links
+            .into_iter()
+            .filter_map(|(previous, next)| previous.get(&self.page).map(|object| (object, next)))
+            .collect();
+        let skipped = frame
+            .skipped
+            .into_iter()
+            .map(|slot| (slot, slot.read(&self.page)))
+            .collect::<Vec<_>>();
         if frame.bytes[2] == 0 {
             self.page.load_binary(&frame.bytes)?;
         } else {
             self.page.apply_delta(&frame.bytes)?;
         }
+        // The simulation owns the recycling queue. The wire receiver keeps
+        // an independent header for applying subsequent list patches.
+        self.page.removed.clear();
+        for (slot, value) in skipped {
+            slot.write(&mut self.page, value)?;
+        }
+        values::reconcile(&mut self.page, retained)?;
         self.changes.extend(frame.changes);
-        Ok(())
+        frame.error.map_or(Ok(()), Err)
     }
 
     /// Wait for every command posted so far. Drain through the barrier even
@@ -199,12 +318,16 @@ impl WorldWorker {
     /// Apply available frames, reconcile draw events once per draw (including
     /// leave/rejoin within a single command), then execute the page renderer.
     pub fn step_draw(&mut self) -> Result<()> {
-        while let Ok(Reply::Published(frame)) = self.incoming.try_recv() {
-            self.apply(frame?)?;
+        loop {
+            match self.incoming.try_recv() {
+                Ok(Reply::Published(frame)) => self.apply(frame?)?,
+                Ok(Reply::Barrier) | Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Err(CLOSED.into()),
+            }
         }
         for i in 0..self.page.systems.len() {
             let instance = &self.page.systems[i];
-            if !instance.descriptor.draw || instance.descriptor.depth < 0.0 {
+            if instance.descriptor.depth < 0.0 {
                 continue;
             }
             let q = &self.page.queries[instance.query];
@@ -230,6 +353,9 @@ impl WorldWorker {
         self.page.step_draw()
     }
 
+    /// Flush pending commands and join the simulation thread. Sender clones
+    /// report disconnection after this returns. Dropping without closing
+    /// requests shutdown without waiting for a final result.
     pub fn close(mut self) -> Result<()> {
         let result = self.flush();
         let _ = self.port.0.send(Command::Stop);

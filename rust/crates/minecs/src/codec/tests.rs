@@ -238,3 +238,82 @@ fn invalid_shapes_and_deep_untrusted_values_return_errors() {
         .unwrap_err();
     assert!(message.contains("nesting too deep"));
 }
+
+#[test]
+#[ignore = "wall-clock benchmark"]
+fn large_array_decode_benchmark() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    let mut encoded = Vec::new();
+    let source = Value::array((0..250_000).map(Value::from));
+    ObjectTable::default()
+        .write_value(&mut encoded, &mut ShapeTable::default(), &source, |_| None)
+        .unwrap();
+    let sample = || {
+        let start = Instant::now();
+        let mut result = Value::Undefined;
+        for _ in 0..5 {
+            result = DecodeTable::default()
+                .read_value(&mut Reader::new(black_box(&encoded)), |_, _, _| None)
+                .unwrap();
+            black_box(&result);
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 200.0;
+        assert_eq!(result.get("249999"), Some(249_999.into()));
+        elapsed
+    };
+    sample();
+    let mut timings: Vec<_> = (0..7).map(|_| sample()).collect();
+    timings.sort_by(f64::total_cmp);
+    println!("median {:.3} ms per decode, times {timings:?}", timings[3]);
+}
+
+#[test]
+fn container_reservations_are_bounded_but_large_values_round_trip() {
+    let (items, budget) = decode::container::<Value>(512, 65_536);
+    let (pairs, budget) = decode::container::<(Value, Value)>(256, budget);
+    let (fields, budget) = decode::container::<(String, Value)>(usize::MAX, budget);
+    let used = items.capacity() * size_of::<Value>()
+        + pairs.capacity() * size_of::<(Value, Value)>()
+        + fields.capacity() * size_of::<(String, Value)>();
+    assert_eq!(used + budget, 65_536);
+    assert!(budget < size_of::<(String, Value)>());
+    assert_eq!(decode::container::<Value>(usize::MAX, 0).0.capacity(), 0);
+
+    let mut malformed = Vec::new();
+    for _ in 0..MAX_DEPTH {
+        malformed.push(MAP);
+        crate::wire::write_varint(&mut malformed, 200_000);
+    }
+    malformed.push(255);
+    malformed.resize(malformed.len() + 200_000, NULL);
+    let err = DecodeTable::default()
+        .read_value(&mut Reader::new(&malformed), |_, _, _| None)
+        .unwrap_err();
+    assert!(err.contains("unknown value tag 255"));
+
+    let n = 10_000;
+    let values = Value::array([
+        Value::array((0..n).map(Value::from)),
+        Node::Set((0..n).map(Value::from).collect()).into(),
+        Node::Map((0..n).map(|i| (i.into(), (-i).into())).collect()).into(),
+        Value::object((0..n).map(|i| (i.to_string(), i.into()))),
+    ]);
+    let encode = |value: &Value| {
+        let mut out = Vec::new();
+        ObjectTable::default()
+            .write_value(&mut out, &mut ShapeTable::default(), value, |_| None)
+            .unwrap();
+        out
+    };
+    let bytes = encode(&values);
+    let decoded = DecodeTable::default()
+        .read_value(&mut Reader::new(&bytes), |_, _, _| None)
+        .unwrap();
+    assert_eq!(encode(&decoded), bytes);
+    let sparse = encode(&Value::array(vec![Value::Hole; 10_000]));
+    let decoded = DecodeTable::default()
+        .read_value(&mut Reader::new(&sparse), |_, _, _| None)
+        .unwrap();
+    assert_eq!(encode(&decoded), sparse);
+}

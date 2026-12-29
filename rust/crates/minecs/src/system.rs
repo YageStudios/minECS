@@ -5,18 +5,23 @@ use std::rc::Rc;
 /// One instance of a system is created per world. Shared receivers allow an
 /// init or cleanup triggered by a run to re-enter the same instance.
 pub trait System: Any {
+    /// Invoked immediately on first joining the bound query, after property writes.
     fn init(&self, _world: &mut World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    /// Invoked at a scheduled exit while stored data is still readable.
     fn cleanup(&self, _world: &mut World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    /// Explicit lifecycle hook. World deletion does not call this automatically.
     fn destroy(&self, _world: &mut World) -> Result<()> {
         Ok(())
     }
+    /// Per-entity work in live dense order. Returned errors stop the current step.
     fn run(&self, _world: &mut World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    /// Override for batch work. Use World::run_system for timing and drawing semantics.
     fn run_all(&self, world: &mut World, query: usize) -> Result<()> {
         world.for_each(query, |w, eid| self.run(w, eid))
     }
@@ -25,15 +30,19 @@ pub trait System: Any {
 /// For rendering code that only needs immutable world access.
 /// Use a System with draw=true when implementing an explicit run_all.
 pub trait DrawSystem: 'static {
+    /// Observe a new draw member. Worker pages dispatch this before drawing.
     fn init(&self, _world: &World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    /// Observe an exit from the draw query.
     fn cleanup(&self, _world: &World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    /// Explicit teardown for renderer-owned resources.
     fn destroy(&self, _world: &World) -> Result<()> {
         Ok(())
     }
+    /// Inspect a member without mutable access to simulation storage.
     fn run(&self, world: &World, eid: u32) -> Result<()>;
 }
 
@@ -57,22 +66,34 @@ impl<S: DrawSystem> System for Draw<S> {
 /// runtime deliberately schedules systems sequentially even for disjoint sets.
 #[derive(Clone, Debug, Default)]
 pub struct Access {
+    /// Components read by the system, including both sides of compound assignments.
     pub reads: Vec<String>,
+    /// Components whose state the system may change.
     pub writes: Vec<String>,
 }
 
 /// System registration and scheduling metadata.
 #[derive(Clone)]
 pub struct SystemDescriptor {
+    /// Stable key for lookup, explicit world selection and timing reports.
     pub name: String,
+    /// Required component names, in definition order.
     pub components: Vec<String>,
+    /// Canonical sorted key computed by Registry::system.
     pub query_key: String,
+    /// Optional game-defined numeric metadata.
     pub category: f64,
+    /// Lower depths run first. Negative values select manual execution.
     pub depth: f64,
+    /// Run during the drawing phase using noncommitting queries.
     pub draw: bool,
+    /// Frame interval, clamped to the range 1 to 60 during scheduling.
     pub frame_mod: f64,
+    /// Zero-based offset, clamped below the interval.
     pub frame_mod_offset: f64,
+    /// Allow batch execution when the bound query is empty.
     pub run_empty: bool,
+    /// Read and write declarations for analysis by a compiler or editor.
     pub access: Access,
     factory: Rc<dyn Fn() -> Rc<dyn System>>,
 }
@@ -85,6 +106,7 @@ pub(crate) enum Phase {
 }
 
 impl SystemDescriptor {
+    /// Supply a factory that creates a fresh instance for each compatible world.
     pub fn new<S: System>(
         name: impl Into<String>,
         components: Vec<String>,
@@ -105,6 +127,7 @@ impl SystemDescriptor {
         }
     }
 
+    /// Wrap a read-only renderer and select the drawing phase.
     pub fn draw<S: DrawSystem>(
         name: impl Into<String>,
         components: Vec<String>,
@@ -177,15 +200,30 @@ impl World {
         Ok(())
     }
 
-    pub fn system_descriptors(&self) -> impl Iterator<Item = &SystemDescriptor> {
-        self.systems.iter().map(|s| &s.descriptor)
+    // The simulation keeps draw query bindings for the page's hook stream.
+    // Draw instances can be inspected and executed only on the page.
+    fn exposes_system(&self, system: &Instance) -> bool {
+        self.worker_events.is_none() || !system.descriptor.draw
     }
 
-    pub fn get_system(&self, name: &str) -> Option<Rc<dyn System>> {
+    fn find_system(&self, name: &str) -> Option<usize> {
         self.systems
             .iter()
-            .find(|s| s.descriptor.name == name)
-            .map(|s| s.system.clone())
+            .position(|s| s.descriptor.name == name && self.exposes_system(s))
+    }
+
+    /// Bound systems in phase, depth and query-key order.
+    pub fn system_descriptors(&self) -> impl Iterator<Item = &SystemDescriptor> {
+        self.systems
+            .iter()
+            .filter(|s| self.exposes_system(s))
+            .map(|s| &s.descriptor)
+    }
+
+    /// Clone the instance handle so callbacks may also borrow the world mutably.
+    pub fn get_system(&self, name: &str) -> Option<Rc<dyn System>> {
+        self.find_system(name)
+            .map(|i| self.systems[i].system.clone())
     }
 
     /// Recover application-specific state without holding a borrow of the world.
@@ -196,7 +234,7 @@ impl World {
 
     /// The bound query includes pending removals. Use Query::peek for draw order.
     pub fn system_query(&self, name: &str) -> Option<&crate::Query> {
-        let instance = self.systems.iter().find(|s| s.descriptor.name == name)?;
+        let instance = &self.systems[self.find_system(name)?];
         self.queries.get(instance.query)
     }
 
@@ -208,24 +246,26 @@ impl World {
             if group.first() == Some(&index)
                 && s.descriptor.query_key.split('|').any(|part| part == name)
             {
-                groups.push(
-                    group
-                        .iter()
-                        .map(|&i| self.systems[i].system.clone())
-                        .collect(),
-                );
+                let visible: Vec<_> = group
+                    .iter()
+                    .map(|&i| &self.systems[i])
+                    .filter(|s| self.exposes_system(s))
+                    .map(|s| s.system.clone())
+                    .collect();
+                if !visible.is_empty() {
+                    groups.push(visible);
+                }
             }
         }
         groups
     }
 
     fn system_index(&self, name: &str) -> Result<usize> {
-        self.systems
-            .iter()
-            .position(|s| s.descriptor.name == name)
+        self.find_system(name)
             .ok_or_else(|| format!("minECS - system {name} is not registered in this world"))
     }
 
+    /// Change a bound instance's interval, offset and empty-query behavior.
     pub fn set_schedule(
         &mut self,
         name: &str,
@@ -241,6 +281,7 @@ impl World {
         Ok(())
     }
 
+    /// Invoke runAll explicitly, including drawing and timing behavior, regardless of schedule.
     pub fn run_system(&mut self, name: &str) -> Result<()> {
         self.run_instance(self.system_index(name)?)
     }
@@ -290,6 +331,7 @@ impl World {
         Ok(())
     }
 
+    /// Advance the simulation frame and run due systems sequentially.
     pub fn step(&mut self) -> Result<()> {
         let previous = self.drawing;
         self.drawing = false;
@@ -299,7 +341,11 @@ impl World {
         result
     }
 
+    /// Run due renderers at the current frame without committing query exits.
     pub fn step_draw(&mut self) -> Result<()> {
+        if self.worker_events.is_some() {
+            return Ok(());
+        }
         let previous = self.drawing;
         self.drawing = true;
         let result = self.execute_phase(Phase::Draw);

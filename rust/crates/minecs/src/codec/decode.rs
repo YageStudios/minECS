@@ -4,6 +4,17 @@ use std::collections::{HashMap, HashSet};
 
 const TRUNCATED: &str = "minECS - payload is truncated";
 
+// A truncated nested graph can claim all remaining bytes at every level.
+// Share one speculative byte budget across open containers. Completed
+// children have already justified their own allocations by consuming input.
+pub(super) fn container<T>(claimed: usize, budget: usize) -> (Vec<T>, usize) {
+    let capacity = claimed.min(budget / size_of::<T>());
+    (
+        Vec::with_capacity(capacity),
+        budget - capacity * size_of::<T>(),
+    )
+}
+
 /// Objects a recipient already has, numbered in the encoder's preorder.
 pub(crate) fn objects_in(value: &Value) -> Vec<Object> {
     let Value::Object(root) = value else {
@@ -57,7 +68,11 @@ impl DecodeTable {
         reader: &mut Reader<'_>,
         mut held: impl FnMut(usize, u32, usize) -> Option<Object>,
     ) -> Result<Value> {
-        self.decode(reader, &mut held, 0)
+        // Four bytes of capacity per remaining byte accommodates dense f64
+        // arrays. Sparse arrays grow only after their elements are decoded.
+        let remaining = reader.bytes.len().saturating_sub(reader.pos);
+        let budget = remaining.saturating_mul(4).min(8 * 1024 * 1024);
+        self.decode(reader, &mut held, 0, budget)
     }
 
     fn decode(
@@ -65,6 +80,7 @@ impl DecodeTable {
         reader: &mut Reader<'_>,
         held: &mut impl FnMut(usize, u32, usize) -> Option<Object>,
         depth: usize,
+        budget: usize,
     ) -> Result<Value> {
         if depth > MAX_DEPTH {
             return Err("minECS - value nesting too deep".into());
@@ -124,13 +140,13 @@ impl DecodeTable {
                 }
                 let node = match tag {
                     ARRAY | SET => {
-                        let mut items = Vec::with_capacity(n);
+                        let (mut items, budget) = container(n, budget);
                         for _ in 0..n {
                             if tag == ARRAY && reader.bytes.get(reader.pos) == Some(&HOLE) {
                                 reader.pos += 1;
                                 items.push(Value::Hole);
                             } else {
-                                items.push(self.decode(reader, held, depth + 1)?);
+                                items.push(self.decode(reader, held, depth + 1, budget)?);
                             }
                         }
                         if tag == ARRAY {
@@ -140,19 +156,19 @@ impl DecodeTable {
                         }
                     }
                     MAP => {
-                        let mut pairs = Vec::with_capacity(n);
+                        let (mut pairs, budget) = container(n, budget);
                         for _ in 0..n {
-                            let key = self.decode(reader, held, depth + 1)?;
-                            let value = self.decode(reader, held, depth + 1)?;
+                            let key = self.decode(reader, held, depth + 1, budget)?;
+                            let value = self.decode(reader, held, depth + 1, budget)?;
                             pairs.push((key, value));
                         }
                         Node::Map(pairs)
                     }
                     OBJECT => {
-                        let mut fields = Vec::with_capacity(n);
+                        let (mut fields, budget) = container(n, budget);
                         for _ in 0..n {
                             let key = reader.text()?;
-                            fields.push((key, self.decode(reader, held, depth + 1)?));
+                            fields.push((key, self.decode(reader, held, depth + 1, budget)?));
                         }
                         Node::Object(fields)
                     }
@@ -162,9 +178,9 @@ impl DecodeTable {
                             .get(&n)
                             .ok_or("minECS - broken shape reference in payload")?
                             .clone();
-                        let mut fields = Vec::with_capacity(keys.len());
+                        let (mut fields, budget) = container(keys.len(), budget);
                         for key in keys {
-                            fields.push((key, self.decode(reader, held, depth + 1)?));
+                            fields.push((key, self.decode(reader, held, depth + 1, budget)?));
                         }
                         Node::Object(fields)
                     }
