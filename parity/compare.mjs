@@ -174,12 +174,14 @@ function prune(operations) {
   const aliases = new Set();
   const serializers = new Set();
   const payloads = new Set();
+  const inputs = new Set();
   return operations.filter((op) => {
     const world = op.world ?? "main";
     if (op.op === "registerComponent") components.add(op.name);
     if (op.components?.some((c) => !components.has(c))) return false;
     if (op.component && !components.has(op.component)) return false;
     if (op.source && !components.has(op.source.component)) return false;
+    if (op.input !== undefined && !inputs.has(op.input)) return false;
     if (op.from && !payloads.has(op.from)) return false;
     if (op.sameAs && !payloads.has(op.sameAs)) return false;
     if (op.op === "createWorld" || op.op === "deserializeWorld") worlds.add(world);
@@ -191,6 +193,7 @@ function prune(operations) {
     }
     if (op.op === "createDeltaSerializer") serializers.add(op.as);
     if (op.serializer && !serializers.has(op.serializer)) return false;
+    if (op.retainInput !== undefined) inputs.add(op.retainInput);
     if (op.op === "serializeWorld" || op.op === "generateDelta" || op.op === "hashWorldState") payloads.add(op.as);
     return true;
   });

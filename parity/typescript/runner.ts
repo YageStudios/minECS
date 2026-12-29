@@ -46,6 +46,7 @@ function lookup<T>(entries: Map<string, T>, key: string, kind: string) {
 export function runner() {
   const worlds = new Map<string, World>();
   const names = new Map<string, number>();
+  const inputs = new Map<string, any>();
   const systems = new Map<string, ReturnType<typeof registerSystem>>();
   const serializers = new Map<string, ReturnType<typeof createDeltaSerializer>>();
   const payloads = new Map<string, Payload>();
@@ -62,6 +63,14 @@ export function runner() {
   function execute(op: Record<string, any>, capture: { input?: unknown }) {
     const key = op.world ?? "main";
     switch (op.op) {
+      case "getInput":
+        if (!inputs.has(op.input)) throw new Error("unknown input");
+        return encode(inputs.get(op.input));
+      case "setInputIndex": {
+        const data = lookup(inputs, op.input, "input");
+        data[op.field][op.index] = decode(op.value);
+        return null;
+      }
       case "registerComponent":
         if (op.generated) registerMovementComponent(op.name);
         else registerComponent(op.name, op.fields, op.category);
@@ -128,6 +137,7 @@ export function runner() {
           addComponent(w, schema, eid, data, op.reset);
         } finally {
           if (op.captureInput) capture.input = encode(data);
+          if (op.retainInput !== undefined) inputs.set(op.retainInput, data);
         }
         break;
       }

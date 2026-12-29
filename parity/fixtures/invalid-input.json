@@ -1,0 +1,19 @@
+[
+  {"op":"registerComponent","name":"Record","fields":{"name":"string"}},
+  {"op":"createWorld","size":1},
+  {"op":"addEntity"},
+  {"op":"addComponent","component":"Record","entity":0,"retainInput":"blank","captureInput":true},
+  {"op":"getInput","input":"blank"},
+  {"op":"setInputIndex","input":"blank","field":"values","index":0,"value":5},
+  {"op":"removeComponent","component":"Record","entity":0},
+  {"op":"addComponent","component":"Record","entity":0,"data":null,"retainInput":"empty","captureInput":true},
+  {"op":"getInput","input":"empty"},
+  {"op":"setInputIndex","input":"empty","field":"values","index":0,"value":5},
+  {"op":"removeComponent","component":"Record","entity":0},
+  {"op":"addComponent","component":"Record","entity":0,"data":{"name":"Alice"},"retainInput":"present","captureInput":true},
+  {"op":"getInput","input":"present"},
+  {"op":"setInputIndex","input":"present","field":"values","index":0,"value":5},
+  {"op":"removeComponent","component":"Record","entity":0},
+  {"op":"getInput","input":"missing"},
+  {"op":"setInputIndex","input":"missing","field":"values","index":0,"value":5}
+]

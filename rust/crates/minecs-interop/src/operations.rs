@@ -99,7 +99,7 @@ pub fn apply(
     op: &Json,
     aliases: &mut HashMap<String, u32>,
     constructors: &mut generated::Constructors,
-    capture: &mut Option<Json>,
+    capture: &mut Option<Value>,
 ) -> Result<Json> {
     let action = string(op, "op")?;
     match action {
@@ -209,8 +209,8 @@ pub fn apply(
                     } else {
                         world.add_component(cid, eid, &data, reset)
                     };
-                    if op["captureInput"] == true {
-                        *capture = Some(Encoder::default().encode(&data));
+                    if op["captureInput"] == true || op["retainInput"].is_string() {
+                        *capture = Some(data);
                     }
                     outcome?;
                 }

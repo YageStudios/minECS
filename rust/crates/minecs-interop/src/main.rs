@@ -10,7 +10,7 @@ mod systems;
 mod transport;
 mod values;
 
-use minecs::{Registry, Result, SerializedWorld, World, WorldOptions};
+use minecs::{Registry, Result, SerializedWorld, Value, World, WorldOptions};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 use std::io::{self, BufWriter, Write};
@@ -44,12 +44,13 @@ struct Runner {
     constructors: generated::Constructors,
     worlds: Vec<(String, World)>,
     aliases: HashMap<String, u32>,
+    inputs: HashMap<String, Value>,
     events: systems::Events,
     transport: transport::Transport,
 }
 
 impl Runner {
-    fn execute(&mut self, op: &Json, capture: &mut Option<Json>) -> Result<Json> {
+    fn execute(&mut self, op: &Json, capture: &mut Option<Value>) -> Result<Json> {
         let action = string(op, "op")?;
         let key = op["world"].as_str().unwrap_or("main");
         let owner = if action == "generateDelta" {
@@ -59,6 +60,28 @@ impl Runner {
         };
         let target = self.worlds.iter().position(|(s, _)| s == owner);
         match action {
+            "getInput" | "setInputIndex" => {
+                let input = self
+                    .inputs
+                    .get(string(op, "input")?)
+                    .ok_or("unknown input")?;
+                if action == "getInput" {
+                    return Ok(values::Encoder::default().encode(input));
+                }
+                let name = string(op, "field")?;
+                if matches!(input, Value::Undefined) {
+                    return Err("unknown input".into());
+                }
+                if matches!(input, Value::Null) {
+                    return Err(format!("Cannot read properties of null (reading '{name}')"));
+                }
+                let field = input.get(name).unwrap_or_default();
+                let index = &op["index"];
+                let key = index
+                    .as_str()
+                    .map_or_else(|| index.to_string(), str::to_owned);
+                field.set(&key, values::decode(&op["value"])?)?;
+            }
             "registerComponent" => {
                 let name = string(op, "name")?;
                 let schema = if op["generated"] == true {
@@ -152,7 +175,12 @@ impl Runner {
             Err(message) => json!({"error":message}),
         };
         if let Some(input) = capture {
-            output["input"] = input;
+            if op["captureInput"] == true {
+                output["input"] = values::Encoder::default().encode(&input);
+            }
+            if let Some(name) = op["retainInput"].as_str() {
+                self.inputs.insert(name.to_owned(), input);
+            }
         }
         output["events"] = Json::Array(self.events.take());
         let mut worlds = Map::new();
