@@ -5,7 +5,7 @@ export function observe(w: World) {
   const seen = new Map<object, number>();
   const ids = Array.from({ length: w.entityCursor }, (_, eid) => eid);
   return {
-    frame: w.frame,
+    frame: encode(w.frame),
     cursor: w.entityCursor,
     size: w.size,
     bitflag: w.bitflag,

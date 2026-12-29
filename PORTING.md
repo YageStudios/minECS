@@ -56,5 +56,5 @@ pin callback, recycling, empty-query, residual and required-field behavior.
 - [x] Retain the order-sensitive nullability of nested schemas and arrays.
 - [x] Keep TypeScript's bit collision after reloading exactly 31 components in JSON.
 - [x] Rerun removal hooks only when cleanup causes a query join or rejoin.
-- [ ] Check frame arithmetic, including JavaScript's safe integer boundary.
+- [x] Check frame arithmetic, including JavaScript's safe integer boundary.
 - [ ] Re-run the complete matrix on the final tree and verify the distributable patch.

@@ -52,7 +52,7 @@ pub fn observe(world: &World) -> Result<Json> {
             .collect::<Vec<_>>()
     });
     Ok(json!({
-        "frame":world.frame(),"cursor":world.entity_cursor(),"size":world.size(),"bitflag":world.bitflag(),
+        "frame":encoder.encode(&Value::Number(world.frame())),"cursor":world.entity_cursor(),"size":world.size(),"bitflag":world.bitflag(),
         "entities":world.entities(),"removed":world.removed(),"components":components,
         "queries":queries,"timing":timing
     }))

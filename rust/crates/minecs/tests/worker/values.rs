@@ -100,7 +100,7 @@ fn defaults_draw_and_all_fields_without_a_step() -> Result<()> {
     })?;
     worker.flush()?;
     let page = worker.world();
-    assert_eq!(page.frame(), 0);
+    assert_eq!(page.frame(), 0.0);
     assert_eq!(page.read_raw(DEFAULT, 0, 0)?.stringify()?, "[1,2]");
     assert_eq!(page.read_raw(DATA, 0, TEXT)?, "日本".into());
     assert_eq!(page.read_raw(DATA, 0, NUMBER)?, 5.into());

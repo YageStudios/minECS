@@ -70,7 +70,7 @@ pub(super) fn write_patches(world: &World, out: &mut Vec<u8>, previous: &mut Hea
     write_varint(out, world.entity_cursor as usize);
     write_varint(out, world.size as usize);
     out.extend_from_slice(&world.bitflag.to_be_bytes());
-    out.extend_from_slice(&(world.frame as u32).to_be_bytes());
+    out.extend_from_slice(&crate::to_uint32(world.frame).to_be_bytes());
     write_list_patch(out, &world.entities.dense, &mut previous.dense);
     write_list_patch(out, &world.removed, &mut previous.removed);
     for (query, old) in world.queries.iter().zip(&mut previous.queries) {
@@ -121,7 +121,7 @@ pub(super) fn patch_header(reader: &mut Reader<'_>, previous: &mut Header) -> Re
     previous.entity_cursor = u32::try_from(reader.varint()?).map_err(|_| BAD_PATCH)?;
     previous.size = u32::try_from(reader.varint()?).map_err(|_| BAD_PATCH)?;
     previous.bitflag = reader.u32()?;
-    previous.frame = reader.u32()? as u64;
+    previous.frame = reader.u32()? as f64;
     patch_list(reader, &mut previous.dense)?;
     patch_list(reader, &mut previous.removed)?;
     previous.dirty.clear();

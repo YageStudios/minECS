@@ -62,7 +62,7 @@ fn asynchronous_steps_publish_in_order_and_preserve_rejoins() -> Result<()> {
     worker.step()?;
     worker.step()?;
     worker.flush()?;
-    assert_eq!(worker.world().frame(), 2);
+    assert_eq!(worker.world().frame(), 2.0);
     assert_eq!(worker.world().read_raw(0, 0, 1)?, "座標".into());
     assert!(log.lock().unwrap().is_empty());
     worker.step_draw()?;
@@ -85,7 +85,7 @@ fn asynchronous_steps_publish_in_order_and_preserve_rejoins() -> Result<()> {
         ]
     );
     other.flush()?;
-    assert_eq!(other.world().frame(), 0);
+    assert_eq!(other.world().frame(), 0.0);
     worker.close()?;
     other.close()
 }
@@ -155,17 +155,17 @@ fn ports_forward_steps_from_separate_threads_and_close_independently() -> Result
     })
     .join()
     .unwrap()?;
-    assert_eq!(second.world().frame(), 0);
+    assert_eq!(second.world().frame(), 0.0);
     first.flush()?;
     second.flush()?;
-    assert_eq!(first.world().frame(), 0);
-    assert_eq!(second.world().frame(), 1);
+    assert_eq!(first.world().frame(), 0.0);
+    assert_eq!(second.world().frame(), 1.0);
     assert_eq!(second.world().number(0, 0, 0), 1.0);
     second.close()?;
     assert_eq!(port.step().unwrap_err(), "minECS - worker disconnected");
     first.step()?;
     first.flush()?;
-    assert_eq!(first.world().frame(), 1);
+    assert_eq!(first.world().frame(), 1.0);
     first.close()
 }
 
@@ -182,10 +182,10 @@ fn failed_action_preserves_earlier_mutations_and_later_replies() -> Result<()> {
     worker.post(|_| Err("second".into()))?;
     worker.step()?;
     assert_eq!(worker.flush().unwrap_err(), "first");
-    assert_eq!(worker.world().frame(), 1);
+    assert_eq!(worker.world().frame(), 1.0);
     worker.step()?;
     worker.flush()?;
-    assert_eq!(worker.world().frame(), 2);
+    assert_eq!(worker.world().frame(), 2.0);
     worker.close()
 }
 

@@ -80,14 +80,14 @@ fn mode_and_size_checks_precede_mutation() {
     );
     assert_eq!(replica.serialize_binary().unwrap(), before);
     let mut too_small = world(&registry, 8);
-    too_small.set_frame(42);
+    too_small.set_frame(42.0);
     assert!(
         too_small
             .apply_delta(&delta)
             .unwrap_err()
             .contains("createWorld(128)")
     );
-    assert_eq!(too_small.frame(), 42);
+    assert_eq!(too_small.frame(), 42.0);
 }
 
 #[test]

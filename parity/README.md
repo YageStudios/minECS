@@ -60,6 +60,7 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `isComponentRegistered`, `hasComponent`, `addComponent`, `removeComponent`, `disableComponent` | `component` and, for membership operations, `entity`. Addition accepts `data` and `reset`. |
 | `get`, `getIndex`, `set`, `setIndex`, `copy`, `sum` | `component`, `entity`, `field`. Setters take `value`, indexed operations take `index`. Copy takes a `source` address. Sum adds the same numeric field on `other` to this entity. |
 | `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
+| `setFrame` | Set the world frame to `value`, including fractional or [exceptional numbers](fixtures/frame-boundaries.json). |
 | `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem` | Manual execution accepts the system `name`. |
 | `snapshot` | Whole world by default, or supply `entity` and optionally `component`. |
 | `hashWorldState` | Save a downstream state hash `as` a name. Use `sameAs` to check equality with a prior hash. |

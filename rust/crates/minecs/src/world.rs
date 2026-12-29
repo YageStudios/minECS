@@ -18,7 +18,7 @@ pub struct World {
     pub(crate) size: u32,
     pub(crate) capacity: u32,
     pub(crate) entity_cursor: u32,
-    pub(crate) frame: u64,
+    pub(crate) frame: f64,
     pub(crate) entities: SparseSet,
     pub(crate) removed: Vec<u32>,
     pub(crate) masks: Vec<Vec<u32>>,
@@ -49,7 +49,7 @@ impl World {
             size,
             capacity: size,
             entity_cursor: 0,
-            frame: 0,
+            frame: 0.0,
             entities: SparseSet::new(size as usize),
             removed: Vec::new(),
             masks: vec![vec![0; size as usize]],
@@ -87,12 +87,13 @@ impl World {
     pub fn entity_cursor(&self) -> u32 {
         self.entity_cursor
     }
-    /// Simulation step count. Draw passes leave this unchanged.
-    pub fn frame(&self) -> u64 {
+    /// Simulation step count, with JS number precision. Draw passes leave
+    /// this unchanged. Binary snapshots convert it to an unsigned 32-bit integer.
+    pub fn frame(&self) -> f64 {
         self.frame
     }
     /// Replace the simulation count, for example when restoring an external replay.
-    pub fn set_frame(&mut self, frame: u64) {
+    pub fn set_frame(&mut self, frame: f64) {
         self.frame = frame;
     }
     /// Next local mask bit. The next generation starts again at one.

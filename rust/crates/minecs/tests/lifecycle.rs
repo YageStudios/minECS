@@ -225,7 +225,7 @@ impl System for Draw {
         assert!(w.query_has(&[0, 1], 1));
         assert_eq!(w.query(&[1, 0])?, [1]);
         w.sort_query(&[0], |a, b| a.cmp(&b))?;
-        if w.frame() == 0 {
+        if w.frame() == 0.0 {
             w.step()?;
         }
         Err("draw failed".into())
@@ -251,7 +251,7 @@ fn read_only_queries_nested_step_and_error_restoration() -> Result<()> {
     // Reverse pending order removes 2 first (swapping 4), then 0 (swapping 3).
     assert_eq!(w.peek(&[0])?, [3, 1, 4]);
     assert_eq!(w.step_draw().unwrap_err(), "draw failed");
-    assert_eq!(w.frame(), 1);
+    assert_eq!(w.frame(), 1.0);
     assert_eq!(w.run_system("draw").unwrap_err(), "draw failed");
     assert_eq!(w.queries().len(), 1);
     assert!(w.queries()[0].dirty);

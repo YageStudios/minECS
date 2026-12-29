@@ -107,7 +107,7 @@ pub(super) fn write_header(world: &World, out: &mut Vec<u8>, wide: bool) -> Resu
     write_index(out, world.entity_cursor, wide);
     write_index(out, world.size, wide);
     out.extend_from_slice(&world.bitflag.to_be_bytes());
-    out.extend_from_slice(&(world.frame as u32).to_be_bytes());
+    out.extend_from_slice(&crate::to_uint32(world.frame).to_be_bytes());
 
     write_count(out, world.order.len())?;
     for &cid in &world.order {
@@ -179,7 +179,7 @@ pub(super) fn read_header(reader: &mut Reader<'_>, prefix: Prefix) -> Result<Hea
         entity_cursor: reader.index(wide)?,
         size: reader.index(wide)?,
         bitflag: reader.u32()?,
-        frame: reader.u32()? as u64,
+        frame: reader.u32()? as f64,
         ..Header::default()
     };
     for _ in 0..reader.u16()? {

@@ -47,7 +47,7 @@ impl Scripted {
                 .as_u64()
                 .is_some_and(|id| id != u64::from(eid))
                 || action["ifFrame"]
-                    .as_u64()
+                    .as_f64()
                     .is_some_and(|f| f != world.frame())
             {
                 continue;

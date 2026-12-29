@@ -156,7 +156,7 @@ fn ordinary_nested_and_timed_steps_commit_at_the_same_point() -> Result<()> {
         tracked.serialize_view(&mut timed)?;
         let expected = plain.serialize_binary()?;
         for w in [&mut plain, &mut nested, &mut timed] {
-            assert_eq!(w.frame(), frame);
+            assert_eq!(w.frame(), f64::from(frame));
             assert_eq!(w.serialize_binary()?, expected);
             let orders = w
                 .get_system_as::<Simulation>("simulation")

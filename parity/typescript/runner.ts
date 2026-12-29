@@ -137,6 +137,9 @@ export function runner() {
       case "runSystem":
         getSystem(w, systems.get(op.name)!).runAll(w);
         break;
+      case "setFrame":
+        w.frame = decode(op.value);
+        break;
       case "stepWorld":
         stepWorld(w);
         break;

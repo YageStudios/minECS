@@ -148,7 +148,7 @@ fn empty_world_and_last_entity_removed_have_different_cursors_and_reuse() {
         registry([Schema::new("Pos").field(Field::new("x", T::Number).default_value(1))]);
     let mut host = world(&registry, 16);
     let mut empty = world(&registry, 16);
-    empty.set_frame(7);
+    empty.set_frame(7.0);
     for _ in 0..2 {
         spawn(&mut host, 0);
     }
@@ -160,7 +160,7 @@ fn empty_world_and_last_entity_removed_have_different_cursors_and_reuse() {
         peer.deserialize_world(&empty.serialize_world(mode).unwrap())
             .unwrap();
         assert!(peer.entities().is_empty());
-        assert_eq!(peer.frame(), 7);
+        assert_eq!(peer.frame(), 7.0);
         assert!(peer.query(&[0]).unwrap().is_empty());
         assert!(!peer.has_component(0, 0));
         assert_eq!(spawn(&mut peer, 0), 0);

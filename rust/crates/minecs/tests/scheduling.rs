@@ -62,7 +62,7 @@ fn modulation_and_mutable_schedules() -> Result<()> {
                     w.step()?;
                 }
                 w.step_draw()?;
-                assert_eq!(w.frame(), frame);
+                assert_eq!(w.frame(), f64::from(frame));
                 if frame == 1 && offset > 0. {
                     assert_eq!(counter.get(), 0);
                 }
@@ -259,5 +259,28 @@ fn typed_system_lookup_includes_manual_state_and_inactive_timing() -> Result<()>
     assert_eq!(system.0.get(), 1);
     w.clear_timing();
     assert!(w.system_timing("manual").is_none());
+    Ok(())
+}
+
+#[test]
+fn frames_use_javascript_addition_and_only_wrap_on_the_wire() -> Result<()> {
+    let mut registry = Registry::new();
+    let mut world = registry.world()?;
+    let mut peer = registry.world()?;
+    for (initial, next, encoded) in [
+        (4_294_967_295., 4_294_967_296., 0.),
+        (9_007_199_254_740_992., 9_007_199_254_740_992., 0.),
+        (-2.75, -1.75, 4_294_967_295.),
+        (f64::INFINITY, f64::INFINITY, 0.),
+        (f64::NAN, f64::NAN, 0.),
+    ] {
+        world.set_frame(initial);
+        world.step()?;
+        assert!(Value::Number(world.frame()).same(&Value::Number(next)));
+        peer.load_json(&world.serialize_json()?)?;
+        assert!(Value::Number(peer.frame()).same(&Value::Number(next)));
+        peer.load_binary(&world.serialize_binary()?)?;
+        assert_eq!(peer.frame(), encoded);
+    }
     Ok(())
 }

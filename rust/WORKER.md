@@ -23,7 +23,7 @@ fn example() -> minecs::Result<()> {
     })?;
     input.step()?;
     worker.flush()?;
-    assert_eq!(worker.world().frame(), 1);
+    assert_eq!(worker.world().frame(), 1.0);
     assert_eq!(worker.world().number(0, 0, 0), 7.0);
     worker.step_draw()?;
     worker.close()

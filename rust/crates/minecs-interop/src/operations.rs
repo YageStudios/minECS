@@ -96,6 +96,7 @@ pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -
             return access(world, op, aliases);
         }
         "hashWorldState" => return Ok(Json::String(crate::state_hash::hash_world_state(world)?)),
+        "setFrame" => world.set_frame(decode(&op["value"])?.to_number()?),
         "stepWorld" => world.step()?,
         "stepWorldTiming" => world.step_timing()?,
         "stepWorldDraw" => world.step_draw()?,

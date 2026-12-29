@@ -25,7 +25,7 @@ pub(crate) struct Header {
     pub removed: Vec<u32>,
     pub entity_cursor: u32,
     pub size: u32,
-    pub frame: u64,
+    pub frame: f64,
     pub bitflag: u32,
     pub layout: Vec<LayoutEntry>,
     pub queries: Vec<QueryData>,

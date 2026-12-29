@@ -52,7 +52,7 @@ impl System for Traced {
                 DATA,
                 eid,
                 TEXT,
-                &format!("{}é日{eid}", w.frame() % 7).into(),
+                &format!("{}é日{eid}", w.frame() % 7.0).into(),
             )?,
             _ => unreachable!(),
         }

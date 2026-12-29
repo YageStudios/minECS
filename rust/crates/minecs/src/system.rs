@@ -148,7 +148,7 @@ impl SystemDescriptor {
         }
     }
 
-    fn due(&self, frame: u64) -> bool {
+    fn due(&self, frame: f64) -> bool {
         if self.frame_mod <= 1.0 && self.frame_mod_offset == 0.0 {
             return true;
         }
@@ -157,7 +157,6 @@ impl SystemDescriptor {
             return false;
         }
         let offset = self.frame_mod_offset.clamp(0.0, period - 1.0);
-        let frame = frame as f64;
         frame > offset && (frame - 1.0 - offset) % period == 0.0
     }
 }
@@ -335,7 +334,7 @@ impl World {
     pub fn step(&mut self) -> Result<()> {
         let previous = self.drawing;
         self.drawing = false;
-        self.frame += 1;
+        self.frame += 1.0;
         let result = self.execute_phase(Phase::Step);
         self.drawing = previous;
         result

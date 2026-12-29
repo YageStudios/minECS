@@ -38,7 +38,7 @@ fn full_and_delta_from_both_legacy_versions_relay_through_current_serializer() {
         let full = payload(FULL, version);
         assert_eq!(payload_size(&full).unwrap(), Some(50));
         host.load_binary(&full).unwrap();
-        assert_eq!(host.frame(), 12);
+        assert_eq!(host.frame(), 12.0);
         assert_eq!(host.entities(), [0, 1, 4, 3]);
         assert_eq!(host.removed(), [2]);
         for eid in [0, 1, 3, 4] {
@@ -65,7 +65,7 @@ fn full_and_delta_from_both_legacy_versions_relay_through_current_serializer() {
         );
 
         host.apply_delta(&payload(DELTA, version)).unwrap();
-        assert_eq!(host.frame(), 13);
+        assert_eq!(host.frame(), 13.0);
         assert_eq!(host.number(1, 0, 0), 99.0);
         assert_eq!(
             [0, 1, 2].map(|i| host.element(3, 1, 0, i)),
@@ -125,14 +125,14 @@ fn older_latin1_inline_nested_schema_and_json_reviver() {
 fn header_only_legacy_empty_world_clears_stores_and_relay() {
     let registry = legacy_registry();
     let mut host = world(&registry, 100);
-    host.set_frame(123);
+    host.set_frame(123.0);
     spawn(&mut host, 1);
     host.query(&[1]).unwrap();
     let (mut stream, mut replica) = baseline(&registry, &mut host);
     assert_eq!(payload_size(&[0, 4, 0]).unwrap(), None);
     host.load_binary(&[0, 4, 0]).unwrap();
     assert_eq!(host.size(), 100);
-    assert_eq!(host.frame(), 123);
+    assert_eq!(host.frame(), 123.0);
     assert!(host.entities().is_empty());
     assert!(host.query(&[1]).unwrap().is_empty());
     assert_eq!(host.number(1, 0, 1), 0.0);

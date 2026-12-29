@@ -36,7 +36,7 @@ fn basics_snapshots_validation_and_error_paths() -> Result<()> {
     let mut w = r.world()?;
     assert_eq!(w.size(), 1000);
     assert_eq!(w.capacity(), 1000);
-    assert_eq!(w.frame(), 0);
+    assert_eq!(w.frame(), 0.0);
     assert_eq!(w.snapshot().to_json(), json!({}));
     assert!(r.register(Schema::new("Later")).is_err());
     r.register(Schema::new("Position"))?;

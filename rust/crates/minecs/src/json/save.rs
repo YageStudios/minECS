@@ -153,7 +153,7 @@ impl World {
         let (residual, unset) = self.leftovers(&mut memo)?;
         let paths = SharedPaths::find(entities.iter().chain(&residual));
         let mut fields = vec![
-            ("frame", Value::Number(self.frame as f64)),
+            ("frame", Value::Number(self.frame)),
             ("entitySparseSet", serialize_set(&self.entities)),
             ("removed", ids(&self.removed)),
             ("entities", Value::from(entities)),

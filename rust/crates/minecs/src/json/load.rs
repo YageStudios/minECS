@@ -75,7 +75,7 @@ fn header(value: &Value) -> Result<Header> {
         size: uint(value, "size")?,
         entity_cursor: uint(value, "entityCursor")?,
         bitflag: uint(value, "bitflag")?,
-        frame: number(&required(value, "frame")?)? as u64,
+        frame: number(&required(value, "frame")?)?,
         dense: ids(&required(value, "entitySparseSet")?, "dense")?,
         removed: ids(value, "removed")?,
         dirty: names(&required(value, "dirtyQueries")?)?,
