@@ -112,6 +112,23 @@ impl QueryInstance {
         Ok(&world.queries[index].members.dense)
     }
 
+    /// Iterate with mutable access to the world. The simulation follows
+    /// changes to the live list, while draw queries operate on a copy.
+    pub fn for_each(
+        &self,
+        world: &mut World,
+        mut run: impl FnMut(&mut World, u32) -> Result<()>,
+    ) -> Result<()> {
+        if world.drawing {
+            for eid in self.peek(world)? {
+                run(world, eid)?;
+            }
+            return Ok(());
+        }
+        let index = world.ensure_query(self)?;
+        world.for_each(index, run)
+    }
+
     pub fn peek(&self, world: &World) -> Result<Vec<u32>> {
         if let Some(q) = world.queries.iter().find(|q| q.name == self.key()) {
             return Ok(q.peek());

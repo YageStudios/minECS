@@ -45,6 +45,10 @@ ts.Component()(Desc);
 const world = ts.createWorld(16);
 const store = world(Desc).store;
 const result = {
+  types: Object.entries(ts.TYPES).map(([key, kind]) => [ts.TYPES_ENUM[key], kind.name, ts.TYPES_NAMES[key]]),
+  unsigned: Object.entries(ts.UNSIGNED_MAX),
+  alternates: ts.altNumberTypes,
+  simple: Object.entries(ts.simpleToTypeKey).map(([name, key]) => [name, key, ts.simpleToBitecs[name]?.name ?? null]),
   columns: Object.keys(store).map((key) => [key, store[key].constructor.name, store[key][0]?.constructor.name ?? null]),
   entityTypes: Desc.entityTypes,
   enumLookup: ["FIRST", "4", 0, "missing"].map((item) => ts.StringToEnum(item, fields.tag)),

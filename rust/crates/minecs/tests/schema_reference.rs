@@ -204,3 +204,35 @@ fn conversions_match_dataview_bits() {
         );
     }
 }
+
+#[test]
+fn public_type_tables_match_the_reference_in_export_order() {
+    use minecs::{
+        ALT_NUMBER_TYPES, NumericType, TYPES, UNSIGNED_MAX, simple_to_bitecs, simple_to_type_key,
+    };
+    let expected = reference();
+    assert_eq!(json!(UNSIGNED_MAX), expected["unsigned"]);
+    assert_eq!(json!(ALT_NUMBER_TYPES), expected["alternates"]);
+    let types = TYPES.map(|(key, kind)| {
+        assert_eq!(NumericType::from_key(key), Some(kind));
+        json!([key, kind.name(), kind.type_name()])
+    });
+    assert_eq!(json!(types), expected["types"]);
+    let simple = ["number", "boolean"]
+        .into_iter()
+        .chain(ALT_NUMBER_TYPES)
+        .filter_map(|name| {
+            let key = simple_to_type_key(name)?;
+            Some(json!([
+                name,
+                key,
+                simple_to_bitecs(name).map(NumericType::name)
+            ]))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(json!(simple), expected["simple"]);
+    for name in ["unknown", "int64", "uint64", "Entity"] {
+        assert_eq!(simple_to_type_key(name), None);
+        assert_eq!(simple_to_bitecs(name), None);
+    }
+}

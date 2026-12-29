@@ -94,3 +94,27 @@ fn failed_scalar_initialization_never_exposes_partial_rows() -> Result<()> {
     assert_eq!(world.number(0, eid, 2), 245.);
     Ok(())
 }
+
+#[test]
+fn typed_query_loop_allows_late_joins_and_propagates_failure() -> Result<()> {
+    let registry = registry()?;
+    let q = registry.define_query(&["Numbers"])?;
+    let mut world = registry.world()?;
+    let x = world.schema(0).handle::<f64>(0, "x")?;
+    let id = world.add_entity()?;
+    world.add_numbers(0, id, &[2., 0., 0.])?;
+    let mut calls = Vec::new();
+    let result = q.for_each(&mut world, |world, eid| {
+        calls.push(eid);
+        world.set(x, eid, world.get(x, eid) * 2.);
+        if eid == 1 {
+            return Err("end of frame".into());
+        }
+        let next = world.add_entity()?;
+        world.add_numbers(0, next, &[world.get(x, eid), 1., 2.])
+    });
+    assert_eq!(result.unwrap_err(), "end of frame");
+    assert_eq!(calls, [0, 1]);
+    assert_eq!(world.get(x, 1), 8.);
+    Ok(())
+}

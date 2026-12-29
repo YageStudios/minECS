@@ -64,23 +64,6 @@ impl NumericType {
         Self::TYPES.into_iter().find(|kind| kind.name() == name)
     }
 
-    /// Internal TypeScript store keys. The low-level eid storage type
-    /// differs from the public @type("Entity") decorator, which is dynamic.
-    pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "i8" => Some(Self::I8),
-            "ui8" => Some(Self::U8),
-            "ui8c" => Some(Self::U8Clamped),
-            "i16" => Some(Self::I16),
-            "ui16" => Some(Self::U16),
-            "i32" => Some(Self::I32),
-            "ui32" | "eid" => Some(Self::U32),
-            "f32" => Some(Self::F32),
-            "f64" => Some(Self::F64),
-            _ => None,
-        }
-    }
-
     pub const fn is_bigint(self) -> bool {
         matches!(self, Self::I64 | Self::U64)
     }
