@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { difference, minimize, traceText } from "./compare.mjs";
 import { randomized, simulation } from "./generators/operations.mjs";
+import { multiWorld } from "./generators/multi-world.mjs";
 import { compileReference } from "./reference.mjs";
 
 const make = await compileReference();
@@ -64,7 +65,13 @@ test("a seed reproduces exactly and maintains valid operations", () => {
 test("the seeded movement host and replica reach identical bytes", () => {
   const run = make();
   const ops = simulation(17, 300);
-  for (const op of ops.slice(0, -2)) assert.equal(run(op).error, undefined);
+  let hash;
+  for (const op of ops.slice(0, -2)) {
+    const { error, result } = run(op);
+    assert.equal(error, undefined);
+    if (op.as === "hostHash") hash = result;
+    if (op.as === "replicaHash") assert.equal(result, hash);
+  }
   const host = run(ops.at(-2));
   const peer = run(ops.at(-1));
   assert.equal(host.result.mode, "binary");
@@ -76,4 +83,37 @@ test("a generated negative zero survives stdin and reduced fixture serialization
   assert.ok(Object.is(op.data.y, -0));
   assert.deepEqual(JSON.parse(traceText(op)).data.y, { $: "-0" });
   assert.deepEqual(JSON.parse(traceText([NaN, Infinity, -Infinity])), [{ $: "nan" }, { $: "inf" }, { $: "-inf" }]);
+});
+
+test("Yage drops lazy query bookkeeping but keeps explicit numeric query order", () => {
+  const run = make();
+  const operations = JSON.parse(file("./fixtures/yage-state-hash.json"));
+  const hashes = new Map();
+  for (const op of operations) {
+    const { result, error } = run(op);
+    assert.equal(error, undefined);
+    if (op.op !== "hashWorldState") continue;
+    assert.match(result, /^[0-9a-f]{16}$/);
+    if (op.sameAs) assert.equal(hashes.get(op.sameAs), result);
+    hashes.set(op.as, result);
+  }
+  assert.notEqual(hashes.get("lazy"), hashes.get("ordered"));
+  assert.notEqual(hashes.get("ordered"), hashes.get("two"));
+  assert.notEqual(hashes.get("committed"), hashes.get("after"));
+});
+
+test("100 components and three peers agree after four generations of mask updates", () => {
+  const run = make(),
+    values = new Map();
+  for (const op of multiWorld(2, 50)) {
+    const { result, error, worlds } = run(op);
+    assert.equal(error, undefined);
+    if (op.sameAs) assert.deepEqual(result, values.get(op.sameAs));
+    if (op.as) values.set(op.as, result);
+    if (op.op === "createWorld") {
+      const { components } = worlds[op.world];
+      assert.equal(components.length, 100);
+      assert.equal(components.at(-1).generation, 3);
+    }
+  }
 });

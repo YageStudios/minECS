@@ -1,5 +1,5 @@
 // Generate operations once. Neither ECS uses its own PRNG when replaying them.
-function random(seed) {
+export function random(seed) {
   return (limit) => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -155,6 +155,8 @@ export function simulation(seed, frames) {
       ops.push(
         { op: "generateDelta", serializer: "delta", as: "patch" },
         { op: "applyDelta", world: "peer", from: "patch" },
+        { op: "hashWorldState", as: "hostHash" },
+        { op: "hashWorldState", world: "peer", as: "replicaHash", sameAs: "hostHash" },
       );
     }
   }

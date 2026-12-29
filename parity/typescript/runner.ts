@@ -31,6 +31,7 @@ import { registerMovementComponent } from "./movement";
 import { registerComponent } from "./schema";
 import { registerSystem, type Events, type SystemSpec } from "./systems";
 import { observe } from "./observe";
+import { hashWorldState } from "./state-hash";
 
 type Payload = { mode: "json" | "jsonText" | "binary" | "base64"; data: any };
 
@@ -151,6 +152,8 @@ export function runner() {
         if (op.entity !== undefined) return encode(snapshot(w, id(op.entity)));
         return encode(snapshot(w));
       }
+      case "hashWorldState":
+        return hashWorldState(w);
       case "serializeWorld": {
         if (op.mode === "jsonText")
           return save(op.as, { mode: "jsonText", data: JSON.stringify(serializeWorld(SerialMode.JSON, w)) });

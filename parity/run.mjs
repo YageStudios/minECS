@@ -6,12 +6,14 @@ import { parseArgs, promisify } from "node:util";
 import { compare, minimize, traceText } from "./compare.mjs";
 import { compileReference } from "./reference.mjs";
 import { randomized, simulation } from "./generators/operations.mjs";
+import { multiWorld } from "./generators/multi-world.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const { values: flags } = parseArgs({
   options: {
     fixture: { type: "string" },
     random: { type: "string" },
+    "multi-world": { type: "string" },
     steps: { type: "string" },
     seed: { type: "string" },
     frames: { type: "string" },
@@ -47,7 +49,8 @@ function* traces() {
     yield { label: basename(source), operations: JSON.parse(readFileSync(source)) };
     return;
   }
-  if (flags.record || (flags.seed === undefined && flags.random === undefined && flags.frames === undefined)) {
+  const suite = [flags.seed, flags.random, flags.frames, flags["multi-world"]].every((value) => value === undefined);
+  if (flags.record || suite) {
     for (const file of readdirSync(join(root, "fixtures")).sort()) {
       if (!file.endsWith(".json")) continue;
       const operations = JSON.parse(readFileSync(join(root, "fixtures", file)));
@@ -57,10 +60,10 @@ function* traces() {
   if (flags.record) return;
   const seed = count("seed", 0);
   const steps = count("steps", flags.extended ? 500 : 100);
-  const seeds = count(
-    "random",
-    flags.frames !== undefined ? 0 : flags.seed !== undefined ? 1 : flags.extended ? 64 : 4,
-  );
+  let randomDefault = flags.extended ? 64 : 4;
+  if (flags.seed !== undefined) randomDefault = 1;
+  if (flags.frames !== undefined || flags["multi-world"] !== undefined) randomDefault = 0;
+  const seeds = count("random", randomDefault);
   for (let i = 0; i < seeds; i++) {
     const current = seed + i;
     yield {
@@ -70,7 +73,19 @@ function* traces() {
       operations: randomized(current, steps),
     };
   }
-  const frames = count("frames", flags.extended ? 25_000 : 0);
+  const multiDefault = flags.extended ? 8 : 1;
+  const multiSeeds = count("multi-world", suite ? multiDefault : 0);
+  const multiSteps = count("steps", flags.extended ? 200 : 25);
+  for (let i = 0; i < multiSeeds; i++) {
+    const current = seed + i;
+    yield {
+      label: `multi-world-${current}`,
+      seed: current,
+      command: `--multi-world 1 --seed ${current} --steps ${multiSteps}`,
+      operations: multiWorld(current, multiSteps),
+    };
+  }
+  const frames = count("frames", suite && flags.extended ? 25_000 : 0);
   if (frames) {
     yield {
       label: `simulation-${seed}-${frames}`,

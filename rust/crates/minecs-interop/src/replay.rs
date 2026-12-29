@@ -63,8 +63,18 @@ fn replay(inject: bool) {
             }
             let actual = runner.next(&op).unwrap();
             check(&expected, &actual, &format!("{name} operation {i}"));
-            if matches!(op["op"].as_str(), Some("generateDelta" | "serializeWorld"))
-                && expected["result"].is_object()
+            if let Some(prior) = op["sameAs"].as_str() {
+                check(
+                    &packets[prior],
+                    &actual["result"],
+                    &format!("{name} operation {i} sameAs {prior}"),
+                );
+            }
+            if matches!(
+                op["op"].as_str(),
+                Some("generateDelta" | "serializeWorld" | "hashWorldState")
+            ) && op["as"].is_string()
+                && expected.get("result").is_some()
             {
                 packets.insert(
                     op["as"].as_str().unwrap().to_owned(),

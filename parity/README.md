@@ -4,10 +4,11 @@ Run these commands from the repository root with the npm dependencies and stable
 
 | Command | Work |
 | --- | --- |
-| `node parity/run.mjs` | All recorded fixtures and four seeds of 100 randomized decisions |
-| `node parity/run.mjs --extended` | Release build, all fixtures, 64 seeds of 500 decisions and a 25,000-frame simulation |
+| `node parity/run.mjs` | All recorded fixtures, four seeds of 100 decisions and one three-world trace of 25 decisions |
+| `node parity/run.mjs --extended` | Release build, all fixtures, 64 seeds of 500 decisions, eight three-world seeds of 200 decisions and a 25,000-frame simulation |
 | `node parity/run.mjs --seed 3 --steps 500` | Reproduce one randomized trace |
 | `node parity/run.mjs --seed 32 --random 16 --steps 400` | Run seeds 32 through 47 |
+| `node parity/run.mjs --multi-world 1 --seed 3 --steps 200` | Replay one three-world trace with 100 component types |
 | `node parity/run.mjs --seed 0 --frames 25000` | Replay a long simulation and compare final host and replica bytes |
 | `node parity/run.mjs --fixture parity/fixtures/movement.json` | Compare one operation array against the live reference |
 | `node parity/run.mjs --record` | Regenerate every checked-in recording directly from TypeScript |
@@ -15,7 +16,9 @@ Run these commands from the repository root with the npm dependencies and stable
 | `npx tsc -p parity/tsconfig.json` | Type-check the TypeScript adapter |
 | `cargo test --manifest-path rust/Cargo.toml -p minecs-interop` | Replay recorded traces with native and injected payloads, offline from Node |
 
-A decision can expand to several operations. For example, a delta transfer emits one generation and one application. The long simulation uses the same numeric component handles and system registration as the generated example. The simulation checks the allocated worlds on every operation and compares final serialized bytes. Wall-clock durations depend on the machine. Timing comparisons use the order, names and call counts of systems.
+A decision can expand to several operations. For example, a delta transfer emits one generation and one application. The long simulation uses the same numeric component handles and system registration as the generated example. It compares the host and replica state hashes after every transfer and checks the final serialized bytes. Wall-clock durations depend on the machine. Timing comparisons use the order, names and call counts of systems.
+
+The [three-world generator](generators/multi-world.mjs) runs the same inputs on a host and a client that also draws. A third world follows the host by snapshot and deltas. It exercises four bitmask generations, integer-like and non-ASCII names, reversed query arguments, callback mutations, ID reuse, fixed arrays and timing instrumentation. The generator checks all three hashes periodically and compares final bytes. The [query-order fixture](fixtures/query-order-worlds.json) records how the first definition of a query in one world fixes its generation order in another.
 
 ## What is checked
 
@@ -59,10 +62,13 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `query`, `peek`, `queryHas`, `sortQuery` | `components`, with `entity` for membership or `descending` to reverse the sort. |
 | `stepWorld`, `stepWorldDraw`, `stepWorldTiming`, `clearWorldTiming`, `runSystem` | Manual execution accepts the system `name`. |
 | `snapshot` | Whole world by default, or supply `entity` and optionally `component`. |
+| `hashWorldState` | Save a downstream state hash `as` a name. Use `sameAs` to check equality with a prior hash. |
 | `serializeWorld`, `deserializeWorld` | Save `as` a name and load `from` it. Modes are `binary` (default), `view`, `base64`, `json` (in-memory graph), `jsonText` (exact JSON.stringify text). `sameAs` compares another saved output. |
 | `createDeltaSerializer`, `generateDelta`, `resetDelta`, `applyDelta` | Create `as` a name. Generate or reset by `serializer` name. Save each generation `as` a payload, optionally using `view: true`. Deserialize the first payload. Apply later deltas using `from`. |
 
 The [movement fixture](fixtures/movement.json) selects the [decorated TypeScript classes](typescript/movement.ts) and [generated-style Rust descriptors and typed handles](../rust/crates/minecs-interop/src/generated.rs). Reads precede writes, so both same-entity and distinct-entity sums work without simultaneous mutable references. The trace uses hand-authored representative output. It does not invoke a transpiler.
+
+The [state hash fixture](fixtures/yage-state-hash.json) checks the algorithm in [Yage’s StateHash.ts at e0be865](https://github.com/YageStudios/yage/blob/e0be8656082c712c1b4287dc608bc8d9fa0cf455/engine/game/StateHash.ts) against this checkout of minECS. Both adapters take the JSON world, overwrite `queryMap` with `{}` and `dirtyQueries` with `[]`, then hash UTF-8 JSON text with two wrapping 32-bit FNV-1a lanes. The [TypeScript](typescript/state-hash.ts) and [Rust](../rust/crates/minecs-interop/src/state_hash.rs) adapters compute independent 16-digit hexadecimal results. A lazy query normally leaves the hash unchanged. Integer-like query keys can cause minECS to include `queryOrder`, which survives Yage’s projection and changes the hash. This test runs the hashing algorithm in isolation from the game.
 
 ## Values and edge cases
 

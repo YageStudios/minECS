@@ -120,7 +120,7 @@ export async function compare(operations, executable, make, reference) {
     }
     const diff = difference(expected, actual);
     if (diff) return { i, op, direction: "TypeScript ↔ Rust", ...diff };
-    if (op.op === "serializeWorld" || op.op === "generateDelta") {
+    if (op.op === "serializeWorld" || op.op === "generateDelta" || op.op === "hashWorldState") {
       if (op.sameAs) {
         const sync = difference(payloads.get(op.sameAs)?.ts, expected.result);
         if (sync) return { i, op, direction: "host ↔ replica", ...sync };
@@ -175,7 +175,7 @@ function prune(operations) {
     }
     if (op.op === "createDeltaSerializer") serializers.add(op.as);
     if (op.serializer && !serializers.has(op.serializer)) return false;
-    if (op.op === "serializeWorld" || op.op === "generateDelta") payloads.add(op.as);
+    if (op.op === "serializeWorld" || op.op === "generateDelta" || op.op === "hashWorldState") payloads.add(op.as);
     return true;
   });
 }

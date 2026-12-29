@@ -5,6 +5,7 @@ mod operations;
 #[cfg(test)]
 mod replay;
 mod schema;
+mod state_hash;
 mod systems;
 mod transport;
 mod values;

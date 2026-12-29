@@ -72,6 +72,7 @@ pub fn apply(world: &mut World, op: &Json, aliases: &mut HashMap<String, u32>) -
         "get" | "set" | "setIndex" | "sum" | "copy" => {
             return access(world, op, aliases);
         }
+        "hashWorldState" => return Ok(Json::String(crate::state_hash::hash_world_state(world)?)),
         "stepWorld" => world.step()?,
         "stepWorldTiming" => world.step_timing()?,
         "stepWorldDraw" => world.step_draw()?,
