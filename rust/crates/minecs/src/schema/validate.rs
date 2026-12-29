@@ -52,6 +52,19 @@ impl FieldType {
 }
 
 impl Field {
+    // Only scalars can bypass projection, in-place default writes and
+    // potentially fallible fixed-width array copies.
+    #[inline]
+    pub(crate) fn accepts_scalar(&self, value: &Value) -> bool {
+        self.name != "type"
+            && !matches!(self.kind, FieldType::Fixed(..))
+            && matches!(
+                value,
+                Value::Number(_) | Value::Bool(_) | Value::String(_) | Value::Wtf16(_)
+            )
+            && self.accepts(value)
+    }
+
     fn accepts(&self, value: &Value) -> bool {
         // An enum constrains the entire union, including defaults and null.
         if matches!(self.kind, FieldType::Enum(_)) {
@@ -80,50 +93,18 @@ impl Field {
 }
 
 impl Schema {
-    // A complete scalar bag in column order needs no projection or default
-    // writes. Check names and types together to avoid repeated key searches.
-    pub(crate) fn complete_scalars<'a>(
-        &self,
-        input: &'a Value,
-    ) -> Option<std::cell::Ref<'a, [(crate::PropertyName, Value)]>> {
-        let Value::Object(object) = input else {
-            return None;
-        };
-        if self.needs_full_validation() {
-            return None;
-        }
-        std::cell::Ref::filter_map(object.read(), |node| {
-            let Node::Object(entries) = node else {
-                return None;
-            };
-            let complete = entries.len() == self.fields.len()
-                && entries
-                    .iter()
-                    .zip(&self.fields)
-                    .all(|((key, value), field)| {
-                        key == field.name.as_str()
-                            && key != "type"
-                            && !matches!(field.kind, FieldType::Fixed(..))
-                            && matches!(
-                                value,
-                                Value::Number(_)
-                                    | Value::Bool(_)
-                                    | Value::String(_)
-                                    | Value::Wtf16(_)
-                            )
-                            && field.accepts(value)
-                    });
-            complete.then_some(entries.as_slice())
-        })
-        .ok()
-    }
-
     /// Validate a plain property bag and apply defaults in place, like
     /// `schema.validate` with Ajv's useDefaults. Component insertion prepares
     /// array overrides and projections before invoking this method.
     pub fn validate(&self, value: &Value) -> Result<()> {
+        self.apply_defaults(value)?;
+        self.validate_properties(value)
+    }
+
+    // Report whether a partial bag could have become a complete row.
+    pub(crate) fn apply_defaults(&self, value: &Value) -> Result<bool> {
         if self.is_tag() {
-            return Ok(());
+            return Ok(false);
         }
         let Value::Object(object) = value else {
             return Err("must be object".into());
@@ -131,16 +112,28 @@ impl Schema {
         if !matches!(&*object.read(), Node::Object(_)) {
             return Err("must be object".into());
         }
+        let mut changed = false;
         for field in self.declared_fields() {
             if field.default.is_some()
                 && matches!(value.get(&field.name), None | Some(Value::Undefined))
             {
                 if let Some(default) = field.default_copy()? {
                     value.set(&field.name, default)?;
+                    changed = true;
                 }
             }
         }
 
+        Ok(changed)
+    }
+
+    pub(crate) fn validate_properties(&self, value: &Value) -> Result<()> {
+        if self.is_tag() {
+            return Ok(());
+        }
+        let Value::Object(object) = value else {
+            return Err("must be object".into());
+        };
         // A literal @required key without a matching property cannot be
         // supplied, because the schema also rejects additional properties.
         let mut error = (self.unbound_requirements > 0)
@@ -203,21 +196,25 @@ impl Schema {
     }
 
     pub(crate) fn prepare_overrides(&self, input: &Value) -> Result<Option<Value>> {
-        let entries = match input {
+        match input {
             Value::Object(object) => match &*object.read() {
-                Node::Object(fields) if !fields.is_empty() => fields.len(),
+                Node::Object(fields) if !fields.is_empty() => {
+                    if fields
+                        .iter()
+                        .all(|(_, value)| !matches!(value, Value::Object(_)))
+                    {
+                        return Ok(Some(input.clone()));
+                    }
+                }
                 Node::Array(v) if v.iter().any(|item| !matches!(item, Value::Hole)) => {
                     return Ok(Some(input.clone()));
                 }
                 Node::Typed(v) if !v.is_empty() => return Ok(Some(input.clone())),
-                _ => 0,
+                _ => return Ok(None),
             },
             Value::String(s) if !s.is_empty() => return Ok(Some(input.clone())),
             Value::Wtf16(units) if !units.is_empty() => return Ok(Some(input.clone())),
-            _ => 0,
-        };
-        if entries == 0 {
-            return Ok(None);
+            _ => return Ok(None),
         }
 
         let mut output = input.clone();

@@ -233,6 +233,17 @@ impl Column {
         self.replace(eid, value.clone())
     }
 
+    #[inline]
+    pub(super) fn initialize_scalar(&mut self, eid: u32, value: &Value) -> Result<()> {
+        if let Value::Number(n) = value {
+            if self.kind().is_some() {
+                self.set_number(eid, *n);
+                return Ok(());
+            }
+        }
+        self.initialize(eid, value.clone())
+    }
+
     pub(super) fn initialize(&mut self, eid: u32, value: Value) -> Result<()> {
         // addComponent copies short plain arrays through the flat backing
         // store. An out-of-bounds copy is ignored. Accessor assignment still

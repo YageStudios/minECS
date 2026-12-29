@@ -59,6 +59,22 @@ the [architecture](ARCHITECTURE.md) covers ownership and ordering. The
 - [x] Repeat four-million-entity snapshot and delta exchange after integration.
 - [x] Publish [matched full workload measurements and allocation profiles](BENCHMARKS.md).
 
+## Optimization verification against 01dec01
+
+- [x] Verify generated numeric insertion checks entity existence, registration
+  and duplicate membership before reading an aliased override object.
+- [x] Record the caller's object on both success and failure. Compare default
+  writes, partial array writes, numeric keys, repeated names, nested validation
+  and the original typed array after copy-on-conversion.
+- [x] Compare complete numeric rows with rotated input keys through 33 fields,
+  including changes to order, callback writes, narrowing, reuse and packets.
+- [x] Preserve ordinary array properties at `u32::MAX` across in-place loads.
+  Check partial pages, dense growth, truncation and long-lived object aliases.
+- [x] Exercise independent generated and dynamic streams after every action.
+  Check both against a snapshot-only world, a restored copy and a delta peer.
+  Fail on unexpected errors even if both implementations agree.
+- [ ] Repeat the paired release benchmarks and final matrix after these checks.
+
 ## Verification
 
 - [x] [Suite mapping](parity/reports/test-map.md) for all 39 baseline suites and
@@ -125,6 +141,7 @@ node parity/run.mjs --fixture parity/fixtures/movement.json
 npm run test:parity -- --seed 0 --steps 500
 npm run test:parity:random
 npm run test:parity:extended
+npm run test:parity:lockstep
 npm run test:rust:extended
 PARITY_SEEDS=500 npm run test:ts -- test/parity/fuzz.test.ts --testTimeout=0
 node parity/run.mjs --extended --fixture "$(node parity/generators/dynamic-density.mjs 65537)"

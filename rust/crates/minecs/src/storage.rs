@@ -9,12 +9,59 @@ pub use handle::{ComponentHandle, FieldHandle, Scalar};
 pub use layout::{RawField, RawLayout};
 pub use typed::{NumericType, TypedArray};
 
-use crate::{Result, Schema, Value};
+use crate::{Node, PropertyName, Result, Schema, Value};
+use std::cell::Ref;
+
+type Entries<'a> = Ref<'a, [(PropertyName, Value)]>;
+// Keep the common two-to-eight-field permutation on the stack. Wider
+// unordered rows use general validation, and ordered rows have no limit.
+const INLINE_ORDER: usize = 8;
 
 pub(crate) enum Prepared<'a> {
     Defaults,
     Overrides(Value),
-    Ordered(std::cell::Ref<'a, [(crate::PropertyName, Value)]>),
+    Ordered(Entries<'a>),
+    Reordered(Entries<'a>, [u8; INLINE_ORDER]),
+}
+
+impl<'a> Prepared<'a> {
+    #[inline]
+    fn complete_scalars(schema: &Schema, input: &'a Value) -> Option<Self> {
+        let Value::Object(object) = input else {
+            return None;
+        };
+        if schema.needs_full_validation() {
+            return None;
+        }
+        let entries = Ref::filter_map(object.read(), |node| match node {
+            Node::Object(entries) if entries.len() == schema.fields.len() => {
+                Some(entries.as_slice())
+            }
+            _ => None,
+        })
+        .ok()?;
+        if entries
+            .iter()
+            .zip(&schema.fields)
+            .all(|((key, value), field)| key == field.name.as_str() && field.accepts_scalar(value))
+        {
+            return Some(Self::Ordered(entries));
+        }
+        if entries.len() > INLINE_ORDER {
+            return None;
+        }
+        let mut order = [0; INLINE_ORDER];
+        for (slot, field) in order.iter_mut().zip(&schema.fields) {
+            let index = entries
+                .iter()
+                .position(|(key, _)| key == field.name.as_str())?;
+            if !field.accepts_scalar(&entries[index].1) {
+                return None;
+            }
+            *slot = index as u8;
+        }
+        Some(Self::Reordered(entries, order))
+    }
 }
 
 /// Every component has its own store, including empty tags. Stores are local
@@ -93,8 +140,8 @@ impl Store {
         if self.layout.is_some() {
             return Err("minECS - raw store layout has no component schema".into());
         }
-        if let Some(fields) = schema.complete_scalars(overrides) {
-            return Ok(Prepared::Ordered(fields));
+        if let Some(row) = Prepared::complete_scalars(schema, overrides) {
+            return Ok(row);
         }
         let input = schema.prepare_overrides(overrides)?;
         let invalid = || {
@@ -104,7 +151,15 @@ impl Store {
             )
         };
         if let Some(input) = &input {
-            schema.validate(input).map_err(|_| invalid())?;
+            let filled = schema.apply_defaults(input).map_err(|_| invalid())?;
+            // A partial row may now be complete. Keep writes to the original
+            // bag visible and never borrow it for a projected shallow copy.
+            if filled && input.same(overrides) {
+                if let Some(row) = Prepared::complete_scalars(schema, overrides) {
+                    return Ok(row);
+                }
+            }
+            schema.validate_properties(input).map_err(|_| invalid())?;
         } else if self.defaults.is_none() {
             return Err(invalid());
         }
@@ -119,16 +174,22 @@ impl Store {
         input: Prepared<'_>,
         reset: bool,
     ) -> Result<()> {
-        // Every field is present and validated in physical order. No reset
-        // or second property lookup is needed for fully replaced scalars.
-        if let Prepared::Ordered(entries) = input {
-            for (column, (_, value)) in self.columns.iter_mut().zip(entries.iter()) {
-                match value {
-                    Value::Number(n) if column.kind().is_some() => column.set_number(eid, *n),
-                    _ => column.initialize(eid, value.clone())?,
+        // These rows completely replace every field. Neither a reset nor
+        // another property search is needed, even with shuffled input.
+        match input {
+            Prepared::Ordered(entries) => {
+                for (column, (_, value)) in self.columns.iter_mut().zip(entries.iter()) {
+                    column.initialize_scalar(eid, value)?;
                 }
+                return Ok(());
             }
-            return Ok(());
+            Prepared::Reordered(entries, order) => {
+                for (column, index) in self.columns.iter_mut().zip(order) {
+                    column.initialize_scalar(eid, &entries[index as usize].1)?;
+                }
+                return Ok(());
+            }
+            Prepared::Defaults | Prepared::Overrides(_) => {}
         }
         if reset {
             for (column, field) in self.columns.iter_mut().zip(&schema.fields) {
@@ -156,12 +217,13 @@ impl Store {
             for &i in schema.declared_columns() {
                 if let Some(value) = &defaults[i] {
                     let column = &mut self.columns[i];
-                    let value = if column.is_fixed() {
-                        value.clone()
+                    if column.is_fixed() {
+                        column.initialize(eid, value.clone())?;
+                    } else if matches!(value, Value::Object(_)) {
+                        column.initialize(eid, value.deep_clone())?;
                     } else {
-                        value.deep_clone()
-                    };
-                    column.initialize(eid, value)?;
+                        column.initialize_scalar(eid, value)?;
+                    }
                 }
             }
         }
