@@ -38,11 +38,32 @@ impl Value {
     }
 
     pub fn object<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Self {
-        let mut entries = Vec::new();
+        // World snapshots supply thousands of integer keys, sometimes out
+        // of order after swap-removal. Sort once instead of maintaining the
+        // ordered prefix (and scanning it for duplicate keys) on each insert.
+        let mut indices = Vec::new();
+        let mut names = Vec::new();
         for (key, value) in fields {
-            set_property(&mut entries, key.into(), value);
+            let key = key.into();
+            if index_key(&key).is_some() {
+                indices.push((key, value));
+            } else {
+                set_property(&mut names, key, value);
+            }
         }
-        Node::Object(entries).into()
+        if indices.is_empty() {
+            return Node::Object(names).into();
+        }
+        indices.sort_by_key(|(key, _)| index_key(key));
+        indices.dedup_by(|later, first| {
+            if later.0 != first.0 {
+                return false;
+            }
+            std::mem::swap(&mut first.1, &mut later.1);
+            true
+        });
+        indices.append(&mut names);
+        Node::Object(indices).into()
     }
 
     pub fn array(items: impl IntoIterator<Item = Value>) -> Self {
@@ -89,10 +110,18 @@ impl Value {
             return Err("minECS - cannot set a property of a primitive".into());
         };
         let index = index_key(key);
-        if matches!(&*object.read(), Node::Typed(_)) && value.same(self) {
-            let number = value.to_number()?;
-            return self.set(key, Self::Number(number));
-        }
+        // Coercion can read this same object through a nested reference.
+        // Finish it before borrowing the destination exclusively.
+        let numeric = match &*object.read() {
+            Node::Typed(items) => !items.kind().is_bigint(),
+            Node::Array(_) => key == "length",
+            _ => false,
+        };
+        let value = if numeric {
+            Self::Number(value.to_number()?)
+        } else {
+            value
+        };
         match &mut *object.write() {
             Node::Object(entries) => set_property(entries, key.to_owned(), value),
             Node::Array(items) if key == "length" => {
@@ -197,7 +226,14 @@ impl Value {
                     })
             }
             (Node::Array(a), Node::Array(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equal_using(y, seen))
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| {
+                        // fastEqual compares by indexed read, where a hole yields undefined.
+                        matches!(
+                            (x, y),
+                            (Self::Undefined, Self::Hole) | (Self::Hole, Self::Undefined)
+                        ) || x.equal_using(y, seen)
+                    })
             }
             (Node::Set(a), Node::Set(b)) => {
                 a.len() == b.len()

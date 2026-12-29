@@ -29,3 +29,6 @@ const MAX_SHAPE_KEYS: usize = 32;
 const MAX_SHAPES: usize = 256;
 // Bound stack use on malformed nested data. References do not count as descent.
 const MAX_DEPTH: usize = 128;
+
+#[cfg(test)]
+mod tests;

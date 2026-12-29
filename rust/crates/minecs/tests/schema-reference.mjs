@@ -6,7 +6,8 @@ import { build } from "esbuild";
 
 const { outputFiles } = await build({
   stdin: {
-    contents: 'export * from "./src/index.ts"; export * from "./src/BinaryIO.ts"; export * from "./src/ValueCodec.ts";',
+    contents:
+      'export * from "./src/index.ts"; export * from "./src/BinaryIO.ts"; export * from "./src/ValueCodec.ts"; export * from "./src/Storage.ts";',
     resolveDir: process.cwd(),
   },
   platform: "node",
@@ -46,6 +47,7 @@ const store = world(Desc).store;
 const result = {
   columns: Object.keys(store).map((key) => [key, store[key].constructor.name, store[key][0]?.constructor.name ?? null]),
   entityTypes: Desc.entityTypes,
+  enumLookup: ["FIRST", "4", 0, "missing"].map((item) => ts.StringToEnum(item, fields.tag)),
 };
 const cases = [
   { flag: null, number: null, entity: null },
@@ -80,25 +82,75 @@ result.validation = cases.map((data) => {
   };
 });
 
-const inputs = [0, -0, 1 / 3, -2.5, 127.5, 255.9, -256.9, 65535, -65537, 2 ** 32 + 1, -(2 ** 33) - 3, 1e100,
-  Number.MIN_VALUE, Number.MAX_SAFE_INTEGER, NaN, -Infinity, Infinity, undefined, null, true, "0xff", "0o123", "-Infinity", "abc"];
+const inputs = [
+  0,
+  -0,
+  1 / 3,
+  -2.5,
+  127.5,
+  255.9,
+  -256.9,
+  65535,
+  -65537,
+  2 ** 32 + 1,
+  -(2 ** 33) - 3,
+  1e100,
+  Number.MIN_VALUE,
+  Number.MAX_SAFE_INTEGER,
+  NaN,
+  -Infinity,
+  Infinity,
+  undefined,
+  null,
+  true,
+  "0xff",
+  "0o123",
+  "-Infinity",
+  "abc",
+];
 const accessor = world(Desc, 0);
-result.conversions = Object.fromEntries(numeric.map((key) => [
-  key,
-  inputs.map((input) => {
-    accessor[key] = input;
-    const bytes = new DataView(new ArrayBuffer(8));
-    bytes.setFloat64(0, accessor[key]);
-    return Buffer.from(bytes.buffer).toString("hex");
-  }).join(""),
-]));
+result.conversions = Object.fromEntries(
+  numeric.map((key) => [
+    key,
+    inputs
+      .map((input) => {
+        accessor[key] = input;
+        const bytes = new DataView(new ArrayBuffer(8));
+        bytes.setFloat64(0, accessor[key]);
+        return Buffer.from(bytes.buffer).toString("hex");
+      })
+      .join(""),
+  ]),
+);
 
-const pair = { second: -0, "1": "first", ["__proto__"]: true };
-const graph = [pair, new Map([[pair, new Set([pair, 1])]]), new Date(123), new Array(2), undefined, null, false,
-  1.25, -Infinity, NaN, 18446744073709551615n, "ä漢😀", "\ud800", "hi"];
+const pair = { second: -0, 1: "first", ["__proto__"]: true };
+const graph = [
+  pair,
+  new Map([[pair, new Set([pair, 1])]]),
+  new Date(123),
+  new Array(2),
+  undefined,
+  null,
+  false,
+  1.25,
+  -Infinity,
+  NaN,
+  18446744073709551615n,
+  "ä漢😀",
+  "\ud800",
+  "hi",
+];
 graph.push(graph);
 const arrays = [
-  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
+  Int8Array,
+  Uint8Array,
+  Uint8ClampedArray,
+  Int16Array,
+  Uint16Array,
+  Int32Array,
+  Uint32Array,
+  Float32Array,
+  Float64Array,
 ].map((type) => new type([-1, 1.5, 256, NaN, -0]));
 arrays.push(new BigInt64Array([-2n, 9n]), new BigUint64Array([18446744073709551615n]));
 const projection = { toJSON: () => ({ outer: [pair] }) };
@@ -114,6 +166,20 @@ for (const value of [graph, arrays, pair, projection, projection, held, held, {}
 result.values = Buffer.from(ts.scratchBytes.subarray(0, pos)).toString("hex");
 result.shapes = Buffer.from(ts.scratchBytes.subarray(pos, ts.writeShapes(pos, table))).toString("hex");
 result.objectNumbers = table.numbers.slice(0, table.count);
+// The internal raw layout groups fixed columns by backing type. Growing
+// reslices the copied parent buffer and shifts later columns.
+const raw = ts.createStore({ x: ["f32", 2], y: ["f32", 3] }, 3);
+raw.x[ts.$parentArray].set([1, 2, 3, 4, 5, 6]);
+raw.y[ts.$parentArray].set([7, 8, 9, 10, 11, 12, 13, 14, 15]);
+ts.resizeStore(raw, 5);
+result.rawResize = [Array.from(raw.x[ts.$parentArray]), Array.from(raw.y[ts.$parentArray])];
+const nested = ts.createStore({ nested: { x: "f32" } }, 1);
+try {
+  ts.resizeStore(nested, 3);
+} catch (error) {
+  result.rawNestedResize = { error: error.message, size: nested[ts.$storeSize] };
+}
+
 const path = new URL("./schema-reference.json", import.meta.url);
 if (process.argv.includes("--record")) writeFileSync(path, JSON.stringify(result, null, 2) + "\n");
 else assert.deepEqual(result, JSON.parse(readFileSync(path, "utf8")));

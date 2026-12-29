@@ -236,17 +236,15 @@ impl Schema {
                 old_typed
             }
         });
+        let at = position.unwrap_or_else(|| {
+            self.declaration_order
+                .partition_point(|&i| index_key(&self.fields[i].name).unwrap_or(usize::MAX) <= key)
+        });
         for index in &mut self.declaration_order {
             if *index >= slot {
                 *index += 1;
             }
         }
-        let at = position.unwrap_or_else(|| {
-            self.declaration_order.partition_point(|&i| {
-                let field = &self.fields[if i > slot { i - 1 } else { i }];
-                index_key(&field.name).unwrap_or(usize::MAX) <= key
-            })
-        });
         self.declaration_order.insert(at, slot);
         self.fields.insert(slot, field);
     }
@@ -273,6 +271,20 @@ pub fn string_to_enum(value: &Value, variants: &[(String, f64)]) -> Value {
         let key = key.to_lowercase();
         if let Some((_, n)) = variants.iter().find(|(name, _)| name.to_lowercase() == key) {
             return Value::Number(*n);
+        }
+        // A TypeScript numeric enum also has a reverse property per value.
+        // Repeated values overwrite that property with the last name.
+        let numeric_key = key.parse::<f64>().ok().filter(|&n| {
+            if n.is_finite() {
+                Value::Number(n).stringify().as_deref() == Ok(key.as_str())
+            } else {
+                matches!(key.as_str(), "infinity" | "-infinity" | "nan")
+            }
+        });
+        if let Some((name, _)) = variants.iter().rev().find(|(_, value)| {
+            numeric_key.is_some_and(|n| n == *value || (n.is_nan() && value.is_nan()))
+        }) {
+            return Value::String(name.clone());
         }
     }
     value.clone()

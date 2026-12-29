@@ -1,0 +1,206 @@
+//! Same descriptors, add operations and coercions as schema-reference.mjs.
+//! Numbers use raw DataView float64 bits so this also catches signed zero,
+//! width changes, double rounding and NaN payload differences.
+use minecs::{Field, FieldType, Node, Schema, Store, Value, string_to_enum};
+use serde_json::{Value as Json, json};
+use std::fmt::Write;
+
+const NUMERIC: [&str; 9] = [
+    "number", "int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64",
+];
+
+fn descriptor() -> Schema {
+    use FieldType::*;
+    let mut desc = Schema::new("Desc")
+        .field(Field::new("text", String))
+        .field(Field::new("entity", Entity).nullable())
+        .field(Field::new("flag", Boolean).nullable());
+    for name in NUMERIC {
+        let mut field = Field::new(name, FieldType::from_name(name).unwrap());
+        if name == "number" {
+            field = field.nullable();
+        }
+        desc.add_field(field);
+    }
+    desc.field(Field::new("refs", Array(Box::new(Entity))))
+        .field(Field::new("int64", Int64))
+        .field(Field::new("uint64", Uint64))
+        .field(Field::new("narrow", Fixed(Box::new(Float32), 3)))
+        .field(Field::new("bits", Fixed(Box::new(Boolean), 2)))
+        .field(Field::new("strings", Fixed(Box::new(String), 2)))
+        .field(Field::new("numbers", Fixed(Box::new(Int64), 2)))
+        .field(Field::new(
+            "tag",
+            Enum(vec![("First".into(), 0.0), ("Other".into(), 4.0)]),
+        ))
+        .field(Field::new("map", Map(Box::new(Number))))
+}
+
+fn reference() -> Json {
+    serde_json::from_str(include_str!("schema-reference.json")).unwrap()
+}
+
+#[test]
+fn enum_forward_and_reverse_keys() {
+    let variants = [("First".into(), 0.0), ("Other".into(), 4.0)];
+    let lookup = ["FIRST".into(), "4".into(), 0.into(), "missing".into()]
+        .map(|input| string_to_enum(&input, &variants).to_json());
+    assert_eq!(json!(lookup), reference()["enumLookup"]);
+}
+
+#[test]
+fn physical_columns_and_reference_metadata() {
+    let schema = descriptor();
+    let store = Store::new(&schema, 16).unwrap();
+    let columns = schema
+        .fields
+        .iter()
+        .zip(&store.columns)
+        .map(|(field, col)| {
+            let (name, item) = match col.kind() {
+                Some(kind) if col.is_fixed() => ("Array", Some(kind.name())),
+                Some(kind) => (kind.name(), Some("Number")),
+                None => ("Array", None),
+            };
+            json!([field.name, name, item])
+        })
+        .collect::<Vec<_>>();
+    let expected = reference();
+    assert_eq!(json!(columns), expected["columns"]);
+    assert_eq!(
+        json!(schema.entity_types().collect::<Vec<_>>()),
+        expected["entityTypes"]
+    );
+}
+
+fn show(value: &Value) -> Json {
+    match value {
+        Value::Undefined => json!("<undefined>"),
+        Value::Number(n) if n.is_nan() => json!("NaN"),
+        Value::Number(n) if n.is_infinite() => {
+            json!(if *n < 0.0 { "-Infinity" } else { "Infinity" })
+        }
+        Value::Number(n) => json!(n.to_string()),
+        Value::Object(object) => match &*object.read() {
+            Node::Array(items) => json!(items.iter().map(show).collect::<Vec<_>>()),
+            Node::Typed(items) => json!(items.values().iter().map(show).collect::<Vec<_>>()),
+            _ => value.to_json(),
+        },
+        _ => value.to_json(),
+    }
+}
+
+#[test]
+fn validation_errors_and_values_left_behind() {
+    use Value::{Null, Number, Undefined};
+    let cases = [
+        vec![("flag", Null), ("number", Null), ("entity", Null)],
+        vec![
+            ("flag", true.into()),
+            ("number", Undefined),
+            ("entity", Undefined),
+        ],
+        vec![
+            ("entity", 1.25.into()),
+            ("int64", Number(-0.0)),
+            ("uint64", (-23.5).into()),
+            ("refs", Value::array([3.5.into()])),
+        ],
+        vec![
+            ("narrow", Value::array([Number(1.0 / 3.0), Number(-0.0)])),
+            ("bits", Value::array([true.into(), false.into()])),
+            (
+                "strings",
+                Value::array(["a".into(), "b".into(), "c".into()]),
+            ),
+            ("numbers", Value::array([2.into(), 3.into(), 4.into()])),
+        ],
+        vec![("tag", 4.into()), ("map", Value::object([("x", 1.into())]))],
+        vec![("map", Value::object([("a", "1".into())]))],
+        vec![("tag", 1.into())],
+        vec![("missing", 1.into())],
+        vec![
+            ("number", Number(f64::NAN)),
+            ("float32", Number(f64::INFINITY)),
+            ("float64", Number(f64::NEG_INFINITY)),
+        ],
+        vec![
+            ("uint16", 55.into()),
+            (
+                "narrow",
+                Value::array([1.into(), 2.into(), 3.into(), 4.into()]),
+            ),
+        ],
+    ];
+    let schema = descriptor();
+    let mut store = Store::new(&schema, 16).unwrap();
+    let expected = reference();
+    for (i, case) in cases.into_iter().enumerate() {
+        let input = Value::object(case.iter().cloned());
+        let error = store.add(&schema, i as u32, &input, true).err();
+        let values: Vec<_> = case
+            .iter()
+            .map(|(name, _)| {
+                let value = schema
+                    .field_index(name)
+                    .map_or(Undefined, |index| store.columns[index].read(i as u32));
+                show(&value)
+            })
+            .collect();
+        assert_eq!(
+            json!({"error":error,"values":values}),
+            expected["validation"][i],
+            "case {i}"
+        );
+    }
+}
+
+#[test]
+fn conversions_match_dataview_bits() {
+    let mut inputs = [
+        0.0,
+        -0.0,
+        1.0 / 3.0,
+        -2.5,
+        127.5,
+        255.9,
+        -256.9,
+        65535.0,
+        -65537.0,
+        4_294_967_297.0,
+        -8_589_934_595.0,
+        1e100,
+        f64::from_bits(1),
+        9_007_199_254_740_991.0,
+        f64::NAN,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+    ]
+    .map(Value::Number)
+    .to_vec();
+    inputs.extend([
+        Value::Undefined,
+        Value::Null,
+        true.into(),
+        "0xff".into(),
+        "0o123".into(),
+        "-Infinity".into(),
+        "abc".into(),
+    ]);
+    let expected = reference();
+    let schema = descriptor();
+    let mut store = Store::new(&schema, 1).unwrap();
+    for name in NUMERIC {
+        let col = &mut store.columns[schema.field_index(name).unwrap()];
+        let mut observed = String::new();
+        for input in &inputs {
+            col.write(0, input).unwrap();
+            write!(observed, "{:016x}", col.number(0).to_bits()).unwrap();
+        }
+        assert_eq!(
+            observed,
+            expected["conversions"][name].as_str().unwrap(),
+            "{name}"
+        );
+    }
+}

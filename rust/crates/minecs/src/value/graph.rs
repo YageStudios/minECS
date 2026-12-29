@@ -295,4 +295,43 @@ mod tests {
         drop(root);
         assert!(weak.upgrade().is_none());
     }
+
+    #[test]
+    fn random_cyclic_graphs_keep_live_aliases_and_release_all_after_drop() {
+        // Use weak witnesses for the entire graph. This checks liveness
+        // without creating additional roots that would mask a leak.
+        let mut seed = 0x8492_17d6u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as usize
+        };
+        for _ in 0..32 {
+            let count = 4 + next() % 12;
+            let mut roots: Vec<_> = (0..count)
+                .map(|i| Object::new(Node::Array(vec![Value::Number(i as f64)])))
+                .collect();
+            let weak: Vec<_> = roots.iter().map(|obj| Rc::downgrade(&obj.0)).collect();
+            for _ in 0..count * 2 {
+                let (target, child) = (next() % count, next() % count);
+                let item = Value::Object(roots[child].clone());
+                if let Node::Array(links) = &mut *roots[target].write() {
+                    links.push(item);
+                }
+            }
+            while !roots.is_empty() {
+                roots.swap_remove(next() % roots.len());
+                for root in &roots {
+                    let node = root.read();
+                    let Node::Array(items) = &*node else {
+                        panic!("live root was collected")
+                    };
+                    for item in &items[1..] {
+                        let Value::Object(child) = item else { panic!() };
+                        assert!(matches!(&*child.read(), Node::Array(_)));
+                    }
+                }
+            }
+            assert!(weak.iter().all(|node| node.upgrade().is_none()));
+        }
+    }
 }
