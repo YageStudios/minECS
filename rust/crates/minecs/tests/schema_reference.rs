@@ -236,3 +236,63 @@ fn public_type_tables_match_the_reference_in_export_order() {
         assert_eq!(simple_to_bitecs(name), None);
     }
 }
+
+#[test]
+fn decorator_order_controls_nullable_type_and_validation() {
+    use FieldType::*;
+    let child = Schema::new("Child").plain().field(Field::new("q", Number));
+    let expected = reference();
+    let fields = [
+        ("number", Number, 1.into()),
+        ("text", String, Value::Null),
+        ("mixed", String, 7.into()),
+        ("object", Object, Value::from_json(&json!({}))),
+        ("target", Entity, 1.into()),
+        ("targets", EntityArray, Value::array([])),
+        ("entities", Array(Box::new(Entity)), Value::array([])),
+        ("array", Array(Box::new(Number)), Value::array([])),
+        (
+            "fixed",
+            Fixed(Box::new(Int8), 2),
+            Value::array([1.into(), 2.into()]),
+        ),
+        (
+            "nested",
+            Nested(Box::new(child.clone())),
+            Value::from_json(&json!({})),
+        ),
+        ("invalidNested", Nested(Box::new(child.clone())), 7.into()),
+        (
+            "children",
+            Array(Box::new(Nested(Box::new(child)))),
+            Value::array([]),
+        ),
+        ("map", Map(Box::new(Number)), Value::from_json(&json!({}))),
+        ("invalidMap", Map(Box::new(Number)), "bad".into()),
+        ("enum", Enum(vec![("Q".into(), 1.0)]), 1.into()),
+        ("invalidEnum", Enum(vec![("Q".into(), 1.0)]), "bad".into()),
+    ];
+    for (name, kind, default) in fields {
+        let mut observed = Vec::new();
+        for above_type in [false, true] {
+            for has_default in [false, true] {
+                let mut field = Field::new("v", kind.clone());
+                if has_default {
+                    field = field.default_value(default.clone());
+                }
+                field = if above_type {
+                    field.nullable()
+                } else {
+                    field.nullable_before_type()
+                };
+                let schema = Schema::new("Probe").field(field);
+                let types = schema.json_schema()["properties"]["v"]["type"].clone();
+                let accepts_null = schema
+                    .validate(&Value::object([("v", Value::Null)]))
+                    .is_ok();
+                observed.push(json!([types, accepts_null, schema.defaults().is_some()]));
+            }
+        }
+        assert_eq!(json!(observed), expected["nullable"][name], "{name}");
+    }
+}

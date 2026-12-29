@@ -42,7 +42,11 @@ impl FieldType {
 
 impl Field {
     fn accepts(&self, value: &Value) -> bool {
-        (self.nullable && *value == Value::Null && !matches!(self.kind, FieldType::Enum(_)))
+        // An enum constrains the entire union, including defaults and null.
+        if matches!(self.kind, FieldType::Enum(_)) {
+            return self.kind.accepts(value);
+        }
+        (self.nullable && *value == Value::Null)
             || self.kind.accepts(value)
             || self.secondary.iter().any(|kind| kind.accepts(value))
     }

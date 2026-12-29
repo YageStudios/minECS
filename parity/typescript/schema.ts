@@ -5,7 +5,8 @@ interface Field {
   type: FieldType;
   default?: unknown;
   required?: boolean;
-  nullable?: boolean;
+  /** true models @type(T) @nullable(). Use "aboveType" for @nullable() @type(T). */
+  nullable?: boolean | "aboveType";
 }
 type Fields = Record<string, Field | FieldType>;
 type FieldType =
@@ -32,11 +33,12 @@ function schema(name: string, fields: Fields) {
   const C = { [name]: class extends Schema {} }[name];
   for (const [key, spec] of Object.entries(fields)) {
     const field: Field = typeof spec === "object" && "type" in spec ? spec : { type: spec };
-    // Equivalent to @type(...) @nullable() @required() @defaultValue(...) on a class field.
+    // Property decorators execute bottom to top.
     if ("default" in field) defaultValue(decode(field.default))(C.prototype, key);
     if (field.required) required()(C.prototype, key);
-    if (field.nullable) nullable()(C.prototype, key);
+    if (field.nullable === true) nullable()(C.prototype, key);
     type(fieldType(field.type))(C.prototype, key);
+    if (field.nullable === "aboveType") nullable()(C.prototype, key);
   }
   return C;
 }

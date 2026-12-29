@@ -15,9 +15,12 @@ const { outputFiles } = await build({
   write: false,
   format: "cjs",
 });
-const mod = { exports: {} };
-new Function("module", "exports", outputFiles[0].text)(mod, mod.exports);
-const ts = mod.exports;
+function reference() {
+  const mod = { exports: {} };
+  new Function("module", "exports", outputFiles[0].text)(mod, mod.exports);
+  return mod.exports;
+}
+const ts = reference();
 
 class Desc extends ts.Schema {}
 const numeric = ["number", "int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64"];
@@ -126,6 +129,49 @@ result.conversions = Object.fromEntries(
       .join(""),
   ]),
 );
+
+// The main registry is already frozen. Use a fresh instance of the same
+// bundle so each probe can also run the component's compiled validator.
+const defs = reference();
+class Child extends defs.Schema {}
+defs.type("number")(Child.prototype, "q");
+const nullableTypes = {
+  number: ["number", 1],
+  text: ["string", null],
+  mixed: ["string", 7],
+  object: ["object", {}],
+  target: ["Entity", 1],
+  targets: ["EntityArray", []],
+  entities: [["Entity"], []],
+  array: [["number"], []],
+  fixed: [
+    ["int8", 2],
+    [1, 2],
+  ],
+  nested: [Child, {}],
+  invalidNested: [Child, 7],
+  children: [[Child], []],
+  map: [{ set: "number" }, {}],
+  invalidMap: [{ set: "number" }, "bad"],
+  enum: [{ 1: "Q", Q: 1 }, 1],
+  invalidEnum: [{ 1: "Q", Q: 1 }, "bad"],
+};
+result.nullable = {};
+for (const [name, [kind, value]] of Object.entries(nullableTypes)) {
+  const observed = [];
+  for (const aboveType of [false, true]) {
+    for (const hasDefault of [false, true]) {
+      class Probe extends defs.Schema {}
+      if (hasDefault) defs.defaultValue(value)(Probe.prototype, "v");
+      if (!aboveType) defs.nullable()(Probe.prototype, "v");
+      defs.type(kind)(Probe.prototype, "v");
+      if (aboveType) defs.nullable()(Probe.prototype, "v");
+      defs.Component(name + observed.length)(Probe);
+      observed.push([Probe.schema.properties.v.type, Probe.validate({ v: null }), Probe.validate({})]);
+    }
+  }
+  result.nullable[name] = observed;
+}
 
 const pair = { second: -0, 1: "first", ["__proto__"]: true };
 const graph = [

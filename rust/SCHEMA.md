@@ -37,7 +37,7 @@ fn example() -> minecs::Result<()> {
 
 A generated module can emit a marker struct and `ComponentHandle::<Position>::new(id)`. Resolve ids after registration and sorting. `Schema::handle::<T>` checks the scalar field name and storage type once. `FieldHandle::<T>::new(id, column)` also supports constant addresses for known layouts. These handles carry no world borrow. Load the left operand of a compound assignment first, evaluate the right operand, then store the result. The generated code can use that sequence for both equal and distinct entity ids.
 
-For JS arithmetic on narrow fields, use `World::number` and `set_number` with `f64` intermediates. Use `element` and `set_element` for fixed numeric arrays. These direct paths assume a valid entity slot and matching physical field. Use `read` and `write` for dynamic types, coercion from a JS value or a live array view. World writes participate in delta tracking.
+For JS arithmetic on narrow fields, use `World::number` and `set_number` with `f64` intermediates. For fixed numeric arrays, `World::element` inspects raw storage without marking the column. `World::read_element` tracks an accessor read and returns `Result<Option<f64>>`, with `None` for an out-of-range index. `set_element` writes and marks the slot dirty. The direct numeric paths assume a valid entity slot and matching physical field. Use `read` and `write` for dynamic values, JS coercion or a live array view.
 
 ## Field mapping
 
@@ -56,9 +56,20 @@ For JS arithmetic on narrow fields, use `World::number` and `set_number` with `f
 | `[T, n]` | `Fixed(Box::new(t), n)` | Native numeric types and booleans use fixed contiguous storage. Other types, including `int64`, behave like variable arrays. |
 | Class, array of classes, `{set: T}` | `Nested(Box::new(schema))`, `Array(...)`, `Map(Box::new(t))` | Nested data occupies one dynamic column. Map schemas check enumerable object properties. |
 | Numeric TypeScript enum | `Enum(Vec<(String, f64)>)` | Dynamic numeric member. `string_to_enum` also handles numeric reverse keys. |
-| `@defaultValue`, `@required`, `@nullable` | `.default_value(v)`, `.required()`, `.nullable()` | Apply the effective decorator metadata. `Any` describes an unconstrained property. `.or_type(t)` merges alternatives. |
+| `@defaultValue`, `@required`, `@nullable` | `.default_value(v)`, `.required()`, `.nullable()` or `.nullable_before_type()` | Preserve decorator order as described below. `Any` describes an unconstrained property. `.or_type(t)` merges alternatives. |
 
 Construct fields using `Field::new`, which removes one leading underscore. Use `add_field` to extend or override a cloned descriptor. `declared_fields()` supplies property order for validation and nested defaults. `fields` and `field_index()` supply physical addresses, with typed columns first and dynamic columns second. Canonical integer property names sort first within each group in ascending order. `json_schema()` exposes logical validation metadata. To resolve actual column widths use `FieldType::numeric()` and `Column::length()`.
+
+## Nullable decorator order
+
+TypeScript applies property decorators from bottom to top. When generating a descriptor, apply any bottommost `@defaultValue` before the nullable builder. The [nullable fixture](../parity/fixtures/nullable-order.json) exercises both declarations.
+
+| Source order | Field builder | Parity field option |
+| --- | --- | --- |
+| `@type(T) @nullable()` | `.nullable_before_type()` | `"nullable": true` |
+| `@nullable() @type(T)` | `.nullable()` | `"nullable": "aboveType"` |
+
+The array, nested schema and map decorators overwrite an earlier type declaration. These fields reject null in the first order. In the second order they accept null during validation. Writing null into a fixed numeric array then fails at the storage assignment. Scalar decorators, including plain `"object"` and `"Entity"`, merge null with their existing type. Numeric enum membership still excludes null in both orders.
 
 ## Validation and storage lifetime
 

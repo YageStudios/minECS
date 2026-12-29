@@ -51,7 +51,20 @@ impl Schema {
                 let mut types = vec![field.kind.schema_type()];
                 types.extend(field.secondary.iter().map(FieldType::schema_type));
                 if field.nullable {
-                    types.push("null");
+                    // @defaultValue runs first. Its non-null type occupies
+                    // the first position, even when @type contributes another.
+                    let default = field.default_type();
+                    if let Some(kind) = &default {
+                        if let Some(i) = types.iter().position(|&name| name == kind.schema_type()) {
+                            types[..=i].rotate_right(1);
+                        }
+                    }
+                    let at = if field.nullable_applied_first {
+                        usize::from(default.is_some())
+                    } else {
+                        types.len()
+                    };
+                    types.insert(at, "null");
                 }
                 property["type"] = types.into();
             }

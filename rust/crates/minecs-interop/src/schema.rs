@@ -16,7 +16,8 @@ fn kind(spec: &Json) -> Result<FieldType> {
         return Ok(Map(Box::new(kind(sub)?)));
     }
     if let Some(fields) = spec.get("nested") {
-        return Ok(Nested(Box::new(schema("Nested", fields)?)));
+        // The TS adapter applies only the property decorators to nested classes.
+        return Ok(Nested(Box::new(schema("Nested", fields)?.plain())));
     }
     if let Some(choices) = spec.get("enum").and_then(Json::as_object) {
         return Ok(Enum(
@@ -41,8 +42,10 @@ pub fn schema(name: &str, fields: &Json) -> Result<Schema> {
             if spec["required"] == true {
                 field = field.required();
             }
-            if spec["nullable"] == true {
+            if spec["nullable"] == "aboveType" {
                 field = field.nullable();
+            } else if spec["nullable"] == true {
+                field = field.nullable_before_type();
             }
             schema = schema.field(field);
         }

@@ -101,6 +101,10 @@ impl FieldType {
         matches!(self, Self::Array(_) | Self::Fixed(_, _) | Self::EntityArray)
     }
 
+    fn replaces_type(&self) -> bool {
+        self.is_array() || matches!(self, Self::Nested(_) | Self::Map(_))
+    }
+
     /// Whether this field contributes to the descriptor's entity-reference list.
     pub fn is_entity(&self) -> bool {
         match self {
@@ -137,6 +141,8 @@ pub struct Field {
     pub required: bool,
     /// Permit null during validation. Numeric storage still coerces null to zero.
     pub nullable: bool,
+    /// Whether @nullable was applied before @type when generating metadata.
+    pub nullable_applied_first: bool,
     /// Additional accepted logical types, without changing the column layout.
     pub secondary: Vec<FieldType>,
 }
@@ -154,28 +160,30 @@ impl Field {
             default: None,
             required: false,
             nullable: false,
+            nullable_applied_first: false,
             secondary: Vec::new(),
+        }
+    }
+
+    fn default_type(&self) -> Option<FieldType> {
+        if self.kind.replaces_type() {
+            return None;
+        }
+        match self.default.as_ref()? {
+            Value::Number(_) => Some(FieldType::Number),
+            Value::Bool(_) => Some(FieldType::Boolean),
+            Value::String(_) | Value::Wtf16(_) => Some(FieldType::String),
+            Value::Object(_) => Some(FieldType::Object),
+            _ => None,
         }
     }
 
     /// Fill missing or undefined inputs during validation and require the resulting key.
     pub fn default_value(mut self, value: impl Into<Value>) -> Self {
-        let value = value.into();
-        // generateSchema merges different scalar types, while array and
-        // object decorators set their own items/properties metadata.
-        if !self.kind.is_array() {
-            let kind = match value {
-                Value::Number(_) => Some(FieldType::Number),
-                Value::Bool(_) => Some(FieldType::Boolean),
-                Value::String(_) | Value::Wtf16(_) => Some(FieldType::String),
-                Value::Object(_) => Some(FieldType::Object),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                self = self.or_type(kind);
-            }
+        self.default = Some(value.into());
+        if let Some(kind) = self.default_type() {
+            self = self.or_type(kind);
         }
-        self.default = Some(value);
         self.required = true;
         self
     }
@@ -199,9 +207,20 @@ impl Field {
         self
     }
 
-    /// Request nullable validation. Enum member constraints still apply.
+    /// Request nullable validation, as in `@nullable() @type(T)`.
+    /// Numeric enum member constraints still apply.
     pub fn nullable(mut self) -> Self {
         self.nullable = true;
+        self.nullable_applied_first = false;
+        self
+    }
+
+    /// Model `@type(T) @nullable()`. Decorators execute bottom to top.
+    /// Array, nested schema and map setters overwrite any preceding type.
+    /// Scalar setters merge it, preserving the order contributed by a default.
+    pub fn nullable_before_type(mut self) -> Self {
+        self.nullable = !self.kind.replaces_type();
+        self.nullable_applied_first = true;
         self
     }
 }
