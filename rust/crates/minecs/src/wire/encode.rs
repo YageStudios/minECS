@@ -248,16 +248,17 @@ fn write_numeric(
         let limit = plan.limit as usize;
         if let Some(TypedArray::F64(numbers)) = column.typed_data().filter(|v| v.len() >= limit) {
             if baseline {
-                // Newly allocated shadow pages read as zero. Only touch
-                // them when writing a nonzero scalar, including -0.
+                // A fresh shadow comes from zero_like on this exact column.
+                // Leave zero pages untouched, but preserve the sign of -0.
+                let mut shadow = previous.as_deref_mut().and_then(Column::scalar_f64_mut);
                 for (eid, &n) in numbers[..limit].iter().enumerate() {
                     if n.to_bits() == 0 {
                         continue;
                     }
                     write_index(out, eid as u32, plan.wide);
                     out.extend_from_slice(&n.to_be_bytes());
-                    if let Some(p) = &mut previous {
-                        p.set_number(eid as u32, n);
+                    if let Some(p) = &mut shadow {
+                        p[eid] = n;
                     }
                     count += 1;
                 }
