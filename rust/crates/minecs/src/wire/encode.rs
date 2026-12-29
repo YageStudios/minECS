@@ -199,17 +199,12 @@ fn write_columns(
                 count += 1;
             }
         } else {
-            for eid in 0..plan.limit {
-                let Some(value) = column.raw(eid) else {
-                    continue;
-                };
-                if matches!(value, Value::Undefined) {
-                    continue;
-                }
+            column.visit_defined(plan.limit, |eid, value| {
                 write_index(out, eid, plan.wide);
                 table.write_value(out, &mut shapes, value, |_| None)?;
                 count += 1;
-            }
+                Ok(())
+            })?;
         }
         if count == 0 {
             out.truncate(column_at);

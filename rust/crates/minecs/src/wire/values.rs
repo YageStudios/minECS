@@ -245,6 +245,14 @@ impl ValueShadows {
             }
             let key = (cid, field);
             scan.changes.pids.insert(key, pid);
+            // A fresh serializer has no previous values. Later resyncs
+            // must also visit absent slots to clear old values on peers.
+            if plan.pending.is_none() {
+                column.visit_defined(plan.limit, |eid, value| {
+                    scan.visit(self, (key, eid), value, false)
+                })?;
+                continue;
+            }
             let mut force_range = force;
             if let Some(pending) = plan.pending.filter(|_| !everything) {
                 let dirty = pending.columns.get(&key);
@@ -288,6 +296,11 @@ impl ValueShadows {
         slot: Slot,
         value: &Value,
     ) -> Result<()> {
+        // Primitive values cannot refer to a held object. A second shadow
+        // lookup after scanning them is unnecessary.
+        if !matches!(value, Value::Object(_)) {
+            return table.write_value(out, &mut self.shapes, value, |_| None);
+        }
         if let Some(Sent::Graph(graph)) = self.sent.get(&slot) {
             let unshared = graph.objects.iter().all(|o| {
                 self.holders

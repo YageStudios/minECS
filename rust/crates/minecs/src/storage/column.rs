@@ -152,6 +152,19 @@ impl Column {
         }
     }
 
+    // Full payloads include defined residuals below the cursor even when
+    // their entity no longer has this component.
+    pub(crate) fn visit_defined(
+        &self,
+        limit: u32,
+        visit: impl FnMut(u32, &Value) -> Result<()>,
+    ) -> Result<()> {
+        match &self.data {
+            Data::Dynamic(slots) => slots.visit_defined(limit, visit),
+            Data::Typed(_) => Ok(()),
+        }
+    }
+
     /// Accessor reads of a fixed field return the same live typed view for
     /// that entity. No per-entity object is created until a view is requested.
     #[inline]
