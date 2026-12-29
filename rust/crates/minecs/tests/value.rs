@@ -256,3 +256,32 @@ fn numeric_conversion_matches_js_to_number_and_bitwise_semantics() {
     assert_eq!(to_uint32(-4_294_967_297.75), u32::MAX);
     assert_eq!(to_uint32(4_294_967_297.75), 1);
 }
+
+#[test]
+fn fast_equal_matches_each_map_and_set_entry_once() {
+    // Serialize.fastEqual delegates JS Maps and Sets to lodash isEqual.
+    let obj = |n: i32| Value::object([("x", n.into())]);
+    let set = |items: Vec<Value>| Value::from(Node::Set(items));
+    let map = |items: Vec<(Value, Value)>| Value::from(Node::Map(items));
+    let first = set(vec![obj(1), obj(1)]);
+    let second = set(vec![obj(1), obj(2)]);
+    assert!(!first.deep_equal(&second));
+    assert!(!second.deep_equal(&first));
+    let first = map(vec![(obj(1), true.into()), (obj(1), true.into())]);
+    let second = map(vec![(obj(1), true.into()), (obj(2), true.into())]);
+    assert!(!first.deep_equal(&second));
+    assert!(!second.deep_equal(&first));
+
+    // Lodash carries its unordered flag into nested arrays, including the
+    // two-element arrays it constructs from Map entries.
+    let a = Value::array([1.into(), 2.into()]);
+    let b = Value::array([2.into(), 1.into()]);
+    assert!(!a.deep_equal(&b));
+    assert!(set(vec![a.clone()]).deep_equal(&set(vec![b.clone()])));
+    assert!(map(vec![(1.into(), a)]).deep_equal(&map(vec![(1.into(), b)])));
+    assert!(map(vec![(1.into(), 2.into())]).deep_equal(&map(vec![(2.into(), 1.into())])));
+    let a = Value::from(Node::Typed(TypedArray::U8(vec![1, 2])));
+    let b = Value::from(Node::Typed(TypedArray::U8(vec![2, 1])));
+    assert!(!a.deep_equal(&b));
+    assert!(set(vec![a]).deep_equal(&set(vec![b])));
+}

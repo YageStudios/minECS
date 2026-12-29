@@ -203,10 +203,15 @@ impl Value {
     /// Compare data recursively, accepting NaN and both signs of zero. Use
     /// [Value::same] when object identity or the sign of zero matters.
     pub fn deep_equal(&self, other: &Self) -> bool {
-        self.equal_using(other, &mut HashSet::new())
+        self.equal_using(other, &mut HashSet::new(), false)
     }
 
-    fn equal_using(&self, other: &Self, seen: &mut HashSet<(usize, usize)>) -> bool {
+    fn equal_using(
+        &self,
+        other: &Self,
+        seen: &mut HashSet<(usize, usize)>,
+        unordered: bool,
+    ) -> bool {
         if self == other || self.same(other) {
             return true;
         }
@@ -222,45 +227,78 @@ impl Value {
                     && a.iter().all(|(key, x)| {
                         b.iter()
                             .find(|(k, _)| k == key)
-                            .is_some_and(|(_, y)| x.equal_using(y, seen))
+                            .is_some_and(|(_, y)| x.equal_using(y, seen, unordered))
                     })
             }
             (Node::Array(a), Node::Array(b)) => {
-                a.len() == b.len()
-                    && a.iter().zip(b).all(|(x, y)| {
-                        // fastEqual compares by indexed read, where a hole yields undefined.
-                        matches!(
-                            (x, y),
-                            (Self::Undefined, Self::Hole) | (Self::Hole, Self::Undefined)
-                        ) || x.equal_using(y, seen)
+                let indexed = |x: &Value, y: &Value, visited: &mut HashSet<_>| {
+                    // fastEqual compares by indexed read, where a hole yields undefined.
+                    matches!(
+                        (x, y),
+                        (Self::Undefined, Self::Hole) | (Self::Hole, Self::Undefined)
+                    ) || x.equal_using(y, visited, unordered)
+                };
+                if unordered {
+                    unordered_equal(a.len(), b.len(), |i, j| {
+                        indexed(&a[i], &b[j], &mut seen.clone())
                     })
+                } else {
+                    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| indexed(x, y, seen))
+                }
             }
-            (Node::Set(a), Node::Set(b)) => {
-                a.len() == b.len()
-                    && a.iter()
-                        .all(|x| b.iter().any(|y| x.equal_using(y, &mut seen.clone())))
-            }
+            (Node::Set(a), Node::Set(b)) => unordered_equal(a.len(), b.len(), |i, j| {
+                a[i].equal_using(&b[j], &mut seen.clone(), true)
+            }),
             (Node::Map(a), Node::Map(b)) => {
-                a.len() == b.len()
-                    && a.iter().all(|(x, v)| {
-                        b.iter().any(|(y, w)| {
-                            let mut compared = seen.clone();
-                            x.equal_using(y, &mut compared) && v.equal_using(w, &mut compared)
-                        })
-                    })
+                // lodash compares maps as unordered arrays of unordered pairs.
+                unordered_equal(a.len(), b.len(), |i, j| {
+                    let (x, v) = &a[i];
+                    let (y, w) = &b[j];
+                    let pair = |key: &Self, value: &Self| {
+                        let mut compared = seen.clone();
+                        x.equal_using(key, &mut compared, true)
+                            && v.equal_using(value, &mut compared, true)
+                    };
+                    pair(y, w) || pair(w, y)
+                })
             }
             (Node::Date(a), Node::Date(b)) => a == b || (a.is_nan() && b.is_nan()),
             (Node::Typed(a), Node::Typed(b)) => {
-                a.kind() == b.kind()
-                    && a.len() == b.len()
-                    && (0..a.len()).all(|i| a.get(i).equal_using(&b.get(i), seen))
+                if a.kind() != b.kind() || a.len() != b.len() {
+                    return false;
+                }
+                let equal = |i, j| {
+                    a.get(i)
+                        .equal_using(&b.get(j), &mut seen.clone(), unordered)
+                };
+                if unordered {
+                    unordered_equal(a.len(), b.len(), equal)
+                } else {
+                    (0..a.len()).all(|i| a.get(i).equal_using(&b.get(i), seen, false))
+                }
             }
             (Node::Projected { source: a, .. }, Node::Projected { source: b, .. }) => {
-                a.equal_using(b, seen)
+                a.equal_using(b, seen, unordered)
             }
             _ => false,
         }
     }
+}
+
+// Distinct object identities can be structurally equal. Each candidate may
+// satisfy only one entry, including duplicate values nested under a Set.
+fn unordered_equal(a: usize, b: usize, equal: impl Fn(usize, usize) -> bool) -> bool {
+    if a != b {
+        return false;
+    }
+    let mut used = vec![false; b];
+    for i in 0..a {
+        let Some(j) = (0..b).find(|&j| !used[j] && equal(i, j)) else {
+            return false;
+        };
+        used[j] = true;
+    }
+    true
 }
 
 fn grow_array(items: &mut Vec<Value>, length: usize) -> Result<()> {
