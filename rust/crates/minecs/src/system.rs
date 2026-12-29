@@ -31,6 +31,9 @@ pub trait DrawSystem: 'static {
     fn cleanup(&self, _world: &World, _eid: u32) -> Result<()> {
         Ok(())
     }
+    fn destroy(&self, _world: &World) -> Result<()> {
+        Ok(())
+    }
     fn run(&self, world: &World, eid: u32) -> Result<()>;
 }
 
@@ -41,6 +44,9 @@ impl<S: DrawSystem> System for Draw<S> {
     }
     fn cleanup(&self, w: &mut World, e: u32) -> Result<()> {
         self.0.cleanup(w, e)
+    }
+    fn destroy(&self, w: &mut World) -> Result<()> {
+        self.0.destroy(w)
     }
     fn run(&self, w: &mut World, e: u32) -> Result<()> {
         self.0.run(w, e)
@@ -61,8 +67,8 @@ pub struct SystemDescriptor {
     pub name: String,
     pub components: Vec<String>,
     pub query_key: String,
-    pub category: i32,
-    pub depth: i32,
+    pub category: f64,
+    pub depth: f64,
     pub draw: bool,
     pub frame_mod: f64,
     pub frame_mod_offset: f64,
@@ -88,8 +94,8 @@ impl SystemDescriptor {
             name: name.into(),
             components,
             query_key: String::new(),
-            category: 0,
-            depth: 0,
+            category: 0.0,
+            depth: 0.0,
             draw: false,
             frame_mod: 1.0,
             frame_mod_offset: 0.0,
@@ -110,7 +116,7 @@ impl SystemDescriptor {
     }
 
     pub(crate) fn phase(&self) -> Phase {
-        if self.depth < 0 {
+        if self.depth < 0.0 {
             Phase::Manual
         } else if self.draw {
             Phase::Draw
@@ -180,6 +186,18 @@ impl World {
             .iter()
             .find(|s| s.descriptor.name == name)
             .map(|s| s.system.clone())
+    }
+
+    /// Recover application-specific state without holding a borrow of the world.
+    pub fn get_system_as<S: System>(&self, name: &str) -> Option<Rc<S>> {
+        let system: Rc<dyn Any> = self.get_system(name)?;
+        system.downcast().ok()
+    }
+
+    /// The bound query includes pending removals. Use Query::peek for draw order.
+    pub fn system_query(&self, name: &str) -> Option<&crate::Query> {
+        let instance = self.systems.iter().find(|s| s.descriptor.name == name)?;
+        self.queries.get(instance.query)
     }
 
     /// Preserves the historical nested groups by query key, in system registration order.

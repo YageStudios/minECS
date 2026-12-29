@@ -40,7 +40,7 @@ fn basics_snapshots_validation_and_error_paths() -> Result<()> {
     assert_eq!(w.snapshot().to_json(), json!({}));
     assert!(r.register(Schema::new("Later")).is_err());
     r.register(Schema::new("Position"))?;
-    assert_eq!(r.get_component_by_type("Position").unwrap().category, 7);
+    assert_eq!(r.get_component_by_type("Position").unwrap().category, 7.0);
     assert!(r.get_component_by_type("Bogus").is_none());
     assert_eq!(r.component_list().len(), 3);
     let p = w.component_id("Position")?;

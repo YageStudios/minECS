@@ -46,7 +46,7 @@ fn characterization_matches_typescript() -> Result<()> {
     ] {
         let log = events.clone();
         let mut s = SystemDescriptor::new(name, query, move || Trace(name, log.clone()));
-        s.depth = depth;
+        s.depth = f64::from(depth);
         s.draw = name == "draw";
         r.system(s)?;
     }

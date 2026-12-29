@@ -1,0 +1,17 @@
+[
+  {"op":"registerComponent","name":"C","category":1.75},
+  {"op":"registerSystem","name":"Last","components":["C"],"depth":0.75},
+  {"op":"registerSystem","name":"Manual","components":["C"],"depth":-0.25},
+  {"op":"registerSystem","name":"EveryThird","components":["C"],"depth":0.25,"frameMod":1.5},
+  {"op":"registerSystem","name":"Draw","components":["C"],"draw":true,"depth":0.01},
+  {"op":"createWorld","size":5},
+  {"op":"addEntity","as":"e"},
+  {"op":"addComponent","component":"C","entity":"e"},
+  {"op":"stepWorldTiming"},
+  {"op":"stepWorldDraw"},
+  {"op":"runSystem","name":"Manual"},
+  {"op":"stepWorldTiming"},
+  {"op":"stepWorld"},
+  {"op":"stepWorld"},
+  {"op":"removeEntity","entity":"e"}
+]

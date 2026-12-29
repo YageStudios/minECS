@@ -204,7 +204,7 @@ impl WorldWorker {
         }
         for i in 0..self.page.systems.len() {
             let instance = &self.page.systems[i];
-            if !instance.descriptor.draw || instance.descriptor.depth < 0 {
+            if !instance.descriptor.draw || instance.descriptor.depth < 0.0 {
                 continue;
             }
             let q = &self.page.queries[instance.query];

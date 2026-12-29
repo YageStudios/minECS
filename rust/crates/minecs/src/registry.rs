@@ -148,7 +148,7 @@ impl Registry {
         selected.sort_by(|a, b| {
             a.phase()
                 .cmp(&b.phase())
-                .then(a.depth.cmp(&b.depth))
+                .then_with(|| a.depth.partial_cmp(&b.depth).unwrap_or(Ordering::Equal))
                 .then_with(|| compare_names(&a.query_key, &b.query_key))
         });
         for s in selected {

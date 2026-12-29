@@ -31,6 +31,26 @@ impl World {
     pub fn timing(&self) -> Option<&WorldTiming> {
         self.timing.as_ref()
     }
+    /// The reference enables timing for inactive and manual instances too,
+    /// but only lists systems that ran in the aggregate world timing report.
+    pub fn system_timing(&self, name: &str) -> Option<SystemTiming> {
+        let timing = self.timing.as_ref()?;
+        let instance = self.systems.iter().find(|s| s.descriptor.name == name)?;
+        if instance.descriptor.phase() == crate::system::Phase::Draw {
+            return None;
+        }
+        Some(
+            timing
+                .systems
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .unwrap_or_else(|| SystemTiming {
+                    name: name.into(),
+                    ..SystemTiming::default()
+                }),
+        )
+    }
     pub fn clear_timing(&mut self) {
         self.timing = None;
     }

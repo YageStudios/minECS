@@ -65,9 +65,8 @@ impl Runner {
                 } else {
                     schema::schema(name, &op["fields"])?
                 };
-                self.registry.register(
-                    schema.category(op["category"].as_i64().unwrap_or_default() as i32),
-                )?;
+                self.registry
+                    .register(schema.category(op["category"].as_f64().unwrap_or_default()))?;
             }
             "registerSystem" => self
                 .registry

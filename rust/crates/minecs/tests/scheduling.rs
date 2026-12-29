@@ -97,9 +97,9 @@ fn timing_manual_lookup_and_empty_scheduling() -> Result<()> {
         ("renderer", 0, true),
     ] {
         let mut s = SystemDescriptor::new(name, vec!["A".into()], || Count(Rc::default()));
-        s.depth = depth;
+        s.depth = f64::from(depth);
         s.draw = draw;
-        s.category = 42;
+        s.category = 42.0;
         r.system(s)?;
     }
     for name in ["empty", "draw_empty"] {
@@ -233,5 +233,31 @@ fn randomized_peek_preserves_commit_order_without_side_effects() -> Result<()> {
         assert_eq!(w.serialize_binary()?, before);
         assert_eq!(w.query(&[0])?, peek, "seed {seed}");
     }
+    Ok(())
+}
+
+#[test]
+fn typed_system_lookup_includes_manual_state_and_inactive_timing() -> Result<()> {
+    let mut registry = base()?;
+    let mut manual = SystemDescriptor::new("manual", vec!["A".into()], || Count(Rc::default()));
+    manual.depth = -0.25;
+    manual.category = 1.5;
+    registry.system(manual)?;
+    let mut w = registry.world()?;
+    let system = w.get_system_as::<Count>("manual").unwrap();
+    assert!(w.get_system_as::<Custom>("manual").is_none());
+    assert!(w.get_system_as::<Count>("missing").is_none());
+    assert!(w.system_timing("manual").is_none());
+    add(&mut w)?;
+    w.step_timing()?;
+    assert_eq!(w.system_query("manual").unwrap().members.dense, [0]);
+    assert_eq!(w.system_timing("manual").unwrap().total_calls, 0);
+    assert!(w.timing().unwrap().systems.is_empty());
+    assert!(w.system_timing("unknown").is_none());
+    w.run_system("manual")?;
+    assert_eq!(w.system_timing("manual").unwrap().total_calls, 1);
+    assert_eq!(system.0.get(), 1);
+    w.clear_timing();
+    assert!(w.system_timing("manual").is_none());
     Ok(())
 }

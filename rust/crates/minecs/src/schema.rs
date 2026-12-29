@@ -177,7 +177,7 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schema {
     pub name: String,
-    pub category: i32,
+    pub category: f64,
     pub is_component: bool,
     pub fields: Vec<Field>,
     declaration_order: Vec<usize>,
@@ -187,7 +187,7 @@ impl Schema {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            category: 0,
+            category: 0.0,
             is_component: true,
             fields: Vec::new(),
             declaration_order: Vec::new(),
@@ -200,8 +200,8 @@ impl Schema {
         self
     }
 
-    pub fn category(mut self, category: i32) -> Self {
-        self.category = category;
+    pub fn category(mut self, category: impl Into<f64>) -> Self {
+        self.category = category.into();
         self
     }
 

@@ -20,7 +20,7 @@ fn names_categories_duplicate_registration_and_freezing() {
         .unwrap();
     let found = registry.get_component_by_type("RenamedWidget").unwrap();
     assert_eq!(found, &original);
-    assert_eq!(found.category, 7);
+    assert_eq!(found.category, 7.0);
     assert!(registry.get_component_by_type("absent").is_none());
     assert_eq!(found.field_index("hidden"), Some(0));
     let mut world = registry.world().unwrap();

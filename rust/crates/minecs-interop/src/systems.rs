@@ -16,7 +16,7 @@ pub fn descriptor(op: &Json, events: Events) -> Result<SystemDescriptor> {
         events: events.clone(),
         movement: Cell::new(None),
     });
-    system.depth = op["depth"].as_i64().unwrap_or_default() as i32;
+    system.depth = op["depth"].as_f64().unwrap_or_default();
     system.draw = op["draw"] == true;
     system.frame_mod = op["frameMod"].as_f64().unwrap_or(1.0);
     system.frame_mod_offset = op["frameModOffset"].as_f64().unwrap_or_default();
