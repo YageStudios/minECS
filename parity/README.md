@@ -11,7 +11,9 @@ Run these commands from the repository root with the npm dependencies and stable
 | `node parity/run.mjs --multi-world 1 --seed 3 --steps 200` | Replay one three-world trace with 100 component types |
 | `node parity/run.mjs --seed 0 --frames 25000` | Replay a long simulation and compare final host and replica bytes |
 | `node parity/run.mjs --fixture parity/fixtures/movement.json` | Compare one operation array against the live reference |
+| `node parity/run.mjs --extended --fixture "$(node parity/generators/dynamic-density.mjs 65537)"` | Replay a sparse-to-dense dynamic column with a live entity at ID 65,536. Use 257 slots for a short run. |
 | `node parity/run.mjs --record` | Regenerate every checked-in recording directly from TypeScript |
+| `MINECS_STRESS_N=4096 npm run test:stress:parity` | Exchange full packets and a delta in both directions, then compare every byte of both restored snapshots. Omit the size override for four million entities. |
 | `node parity/check-harness.mjs` | Check isolation, recordings, special numbers, comparison and reduction |
 | `npx tsc -p parity/tsconfig.json` | Type-check the TypeScript adapter |
 | `cargo test --manifest-path rust/Cargo.toml -p minecs-interop` | Replay recorded traces with native and injected payloads, offline from Node |
@@ -70,6 +72,8 @@ A trace is a JSON array. World names default to `main`. The `as` of `addEntity` 
 | `createDeltaSerializer`, `generateDelta`, `resetDelta`, `applyDelta` | Create `as` a name. Generate or reset by `serializer` name. Save each generation `as` a payload, optionally using `view: true`. Deserialize the first payload. Apply later deltas using `from`. |
 
 The [movement fixture](fixtures/movement.json) selects the [decorated TypeScript classes](typescript/movement.ts) and [generated-style Rust descriptors and typed handles](../rust/crates/minecs-interop/src/generated.rs). Reads precede writes, so both same-entity and distinct-entity sums work without simultaneous mutable references. The trace uses hand-authored representative output. It does not invoke a transpiler.
+
+The [numeric insertion fixture](fixtures/numeric-add.json) adds complete `x`, `y` rows with `generated: true` through Rust's `add_numbers` and repeats them in a second world through `add_component`. It compares hooks, validation failures, exact deltas and final bytes. The [dynamic fixture](fixtures/sparse-dynamic.json) checks high slot addresses, object aliases, partial writes and ID reuse. The optional [density generator](generators/dynamic-density.mjs) allocates the entire world through initialization hooks, fills and removes names, resets the slots and recycles the highest ID. It saves only the operations in `reports/local/` because every observation includes every slot below the cursor.
 
 The [state hash fixture](fixtures/yage-state-hash.json) checks the algorithm in [Yage’s StateHash.ts at b932ce7](https://github.com/YageStudios/yage/blob/b932ce74d3e2094145a0fe94d078b9de422926c8/engine/game/StateHash.ts) against this checkout of minECS. Both adapters take the JSON world, overwrite `queryMap` with `{}` and `dirtyQueries` with `[]`, then hash UTF-8 JSON text with two wrapping 32-bit FNV-1a lanes. The [TypeScript](typescript/state-hash.ts) and [Rust](../rust/crates/minecs-interop/src/state_hash.rs) adapters compute independent 16-digit hexadecimal results. A lazy query normally leaves the hash unchanged. Integer-like query keys can cause minECS to include `queryOrder`, which survives Yage’s projection and changes the hash. This test runs the hashing algorithm in isolation from the game.
 
