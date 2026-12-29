@@ -405,7 +405,7 @@ impl World {
                 ));
             }
         }
-        Ok(Value::object(values))
+        Ok(Value::assigned_object(values))
     }
 
     /// Project every live entity. Integer keys follow JavaScript object enumeration order.

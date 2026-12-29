@@ -38,6 +38,13 @@ pub enum Value {
 }
 
 impl Value {
+    // The reference builds some dictionaries by assignment to an ordinary
+    // object. Assigning __proto__ there does not create an enumerable own
+    // property. Data properties in user graphs and binary payloads are distinct.
+    pub(crate) fn assigned_object(fields: impl IntoIterator<Item = (String, Value)>) -> Self {
+        Self::object(fields.into_iter().filter(|(key, _)| key != "__proto__"))
+    }
+
     /// Decode complete strings and preserve otherwise unrepresentable UTF-16 units.
     pub fn from_utf16(units: Vec<u16>) -> Self {
         match String::from_utf16(&units) {

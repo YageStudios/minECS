@@ -91,34 +91,39 @@ fn older_latin1_inline_nested_schema_and_json_reviver() {
         .field(Field::new("name", T::String))
         .field(Field::new("flag", T::Boolean))
         .field(Field::new("x", T::Number));
-    let data = Schema::new("Data")
-        .field(Field::new("child", T::Nested(Box::new(child.clone()))))
-        .field(Field::new("obj", T::Object))
-        .field(Field::new("tags", T::Array(Box::new(T::Boolean))))
-        .field(Field::new("nul", T::String))
-        .field(Field::new("missing", T::String));
-    let registry = registry([child, data]);
-    let copy = registry
-        .deserialize_binary(&bytes, WorldOptions::default())
-        .unwrap();
-    let child = copy.read_raw(1, 0, 0).unwrap();
-    assert_eq!(
-        child.to_json(),
-        serde_json::json!({"name":"£","flag":true,"x":3.5})
-    );
-    assert_eq!(child.get("type"), Some(Value::Undefined));
-    let expected: Value = Node::Map(vec![(
-        "h".into(),
-        Node::Set(vec![1.into(), 2.into(), 3.into()]).into(),
-    )])
-    .into();
-    assert!(expected.deep_equal(&copy.read_raw(1, 0, 1).unwrap()));
-    assert_eq!(
-        copy.read_raw(1, 0, 2).unwrap().to_json(),
-        serde_json::json!([true, false, true])
-    );
-    assert_eq!(copy.read_raw(1, 0, 3).unwrap(), Value::Null);
-    assert_eq!(copy.read_raw(1, 0, 4).unwrap(), Value::Undefined);
+    // Declaring an explicit final string named type has the same legacy
+    // object layout as the implicit component name. Consume it exactly once.
+    let explicit = child.clone().field(Field::new("type", T::String));
+    for child in [child, explicit] {
+        let data = Schema::new("Data")
+            .field(Field::new("child", T::Nested(Box::new(child.clone()))))
+            .field(Field::new("obj", T::Object))
+            .field(Field::new("tags", T::Array(Box::new(T::Boolean))))
+            .field(Field::new("nul", T::String))
+            .field(Field::new("missing", T::String));
+        let registry = registry([child, data]);
+        let copy = registry
+            .deserialize_binary(&bytes, WorldOptions::default())
+            .unwrap();
+        let child = copy.read_raw(1, 0, 0).unwrap();
+        assert_eq!(
+            child.to_json(),
+            serde_json::json!({"name":"£","flag":true,"x":3.5})
+        );
+        assert_eq!(child.get("type"), Some(Value::Undefined));
+        let expected: Value = Node::Map(vec![(
+            "h".into(),
+            Node::Set(vec![1.into(), 2.into(), 3.into()]).into(),
+        )])
+        .into();
+        assert!(expected.deep_equal(&copy.read_raw(1, 0, 1).unwrap()));
+        assert_eq!(
+            copy.read_raw(1, 0, 2).unwrap().to_json(),
+            serde_json::json!([true, false, true])
+        );
+        assert_eq!(copy.read_raw(1, 0, 3).unwrap(), Value::Null);
+        assert_eq!(copy.read_raw(1, 0, 4).unwrap(), Value::Undefined);
+    }
 }
 
 #[test]

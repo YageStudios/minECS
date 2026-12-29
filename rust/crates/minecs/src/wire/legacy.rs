@@ -95,7 +95,8 @@ fn read_inline(reader: &mut Reader<'_>, kind: &FieldType) -> Result<Value> {
             for field in schema.declared_fields() {
                 entries.push((field.name.clone(), read_inline(reader, &field.kind)?));
             }
-            if schema.is_component && !schema.fields.is_empty() {
+            if schema.is_component && !schema.is_tag() && !entries.iter().any(|(k, _)| k == "type")
+            {
                 entries.push(("type".to_owned(), read_inline(reader, &FieldType::String)?));
             }
             Ok(Value::object(entries))

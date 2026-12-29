@@ -82,7 +82,7 @@ impl World {
                         });
                 components.push((schema.name.clone(), Value::object(fields)));
             }
-            entities.push(entity(eid, Value::object(components)));
+            entities.push(entity(eid, Value::assigned_object(components)));
         }
         entities
     }
@@ -128,6 +128,9 @@ impl World {
                     let components = residual
                         .entry(eid)
                         .or_insert_with(|| Value::from(Node::Object(vec![])));
+                    if schema.name == "__proto__" {
+                        continue;
+                    }
                     let data = components
                         .get(&schema.name)
                         .unwrap_or_else(|| Node::Object(vec![]).into());
@@ -184,7 +187,7 @@ impl World {
             ("componentMap", layout),
             (
                 "queryMap",
-                Value::object(
+                Value::assigned_object(
                     self.queries
                         .iter()
                         .map(|q| (q.name.clone(), serialize_query(q))),

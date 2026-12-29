@@ -1,0 +1,18 @@
+[
+  {"op":"registerComponent","name":"__proto__","fields":{"x":"number"}},
+  {"op":"createWorld","size":3},
+  {"op":"addEntity"},
+  {"op":"addComponent","entity":0,"component":"__proto__","data":{"x":42}},
+  {"op":"query","components":["__proto__"]},
+  {"op":"snapshot","entity":0,"component":"__proto__"},
+  {"op":"snapshot","entity":0},
+  {"op":"snapshot"},
+  {"op":"serializeWorld","mode":"json","as":"object"},
+  {"op":"serializeWorld","as":"j","mode":"jsonText"},
+  {"op":"serializeWorld","as":"full"},
+  {"op":"deserializeWorld","world":"copy","from":"full"},
+  {"op":"deserializeWorld","world":"copy2","from":"j"},
+  {"op":"deserializeWorld","world":"copy3","from":"object"},
+  {"op":"snapshot","world":"copy"},
+  {"op":"query","components":["__proto__"],"world":"copy2"}
+]

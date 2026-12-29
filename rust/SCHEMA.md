@@ -66,6 +66,14 @@ Pass the original property name to `Field::new`. Use `add_field` to extend or ov
 
 `FieldType::Null` represents a literal property created solely by `@nullable`. Generated code should use the original field and decorator builders so the descriptor can determine both property positions. Required keys retain decorator insertion order independently of physical columns. The [hidden-key fixture](../parity/fixtures/hidden-keys.json) covers these cases, nested defaults and the JSON restore error when a component rejects an empty input.
 
+## The component name and the `type` key
+
+The TypeScript accessor exposes the component name as a read-only string. Use `world.accessor(cid, eid)?.read_named(&mut world, "type")` to read it, including on an empty tag. Snapshots append this key after the stored fields. Use `write_named` for assignments by name. Writing the component name returns an error.
+
+An explicit `type` or `_type` declaration contributes ordinary validation rules, including required keys, defaults and enum membership. The component decorator merges a string alternative into that declaration. A dynamic `type` property has no backing column, even if the declaration is required. Plain nested classes have no implicit component name and treat `type` as ordinary data.
+
+Numeric, boolean and fixed-width declarations can create a raw `type` column. The reference excludes it from override and default writes but applies the ordinary reset rules. A scalar with a default can therefore retain a raw value across removal and re-addition. `World::read` still returns the component name at that column index. `read_raw`, the direct numeric and array operations, JSON serialization and binary serialization use the backing data. For generated code, lower an accessor expression such as `row.type[i]` to string indexing on the component name, even when raw storage contains a fixed array. See the [reserved-key fixture](../parity/fixtures/reserved-type.json).
+
 ## Nullable decorator order
 
 TypeScript applies property decorators from bottom to top. When generating a descriptor, apply any bottommost `@defaultValue` before the nullable builder. The [nullable fixture](../parity/fixtures/nullable-order.json) exercises both declarations.
@@ -79,7 +87,7 @@ The array, nested schema and map decorators overwrite an earlier type declaratio
 
 ## Validation and storage lifetime
 
-- Validation rejects unknown properties for ordinary component and nested schemas. Decorated components allow a string `type`. Empty tags bypass validation.
+- Validation rejects unknown properties for ordinary component and nested schemas. Empty tags bypass validation.
 - A default makes its field required and fills absent or explicitly undefined values. Each entity gets an independent copy of object defaults. Validating a nonempty property bag may add defaults to the caller's object. An array-typed override that supplies a typed array is converted on a shallow copy.
 - Nullable values pass through the storage conversion. Null becomes zero in a typed number and false in a boolean. A dynamic column can retain null. An absent field and a present undefined field can produce different writes.
 - Validation happens before resetting columns. Overlong fixed array writes fail later with `offset is out of bounds`. Earlier writes in the same addition can remain visible. Short writes replace a prefix. Resetting zeroes fixed storage and clears dynamic slots. Removal alone leaves stored values accessible. Passing `reset = false` retains untouched fields when reusing a slot.
