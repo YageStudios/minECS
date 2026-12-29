@@ -10,6 +10,7 @@ import {
   defineQuery,
   deleteWorld,
   deserializeWorld,
+  getSystem,
   removeEntity,
   Schema,
   SerialMode,
@@ -54,6 +55,7 @@ class StressMove extends SystemImpl {
 export function produce(n: number) {
   const moving = defineQuery([StressPos, StressVel]);
   const world = createWorld(n);
+  if (!getSystem(world, StressMove)) throw Error("Missing movement system");
   for (let i = 0; i < n; i++) {
     const eid = addEntity(world);
     addComponent(world, StressPos, eid, { x: i, y: -i });

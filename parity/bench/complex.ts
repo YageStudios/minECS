@@ -9,6 +9,7 @@ import {
   applyDelta,
   SerialMode,
 } from "../../src";
+import { componentList } from "../../src/Component";
 import { measure, n, sample } from "./measure";
 const group = (prefix: string) => components.filter((c) => c.type.startsWith(prefix + "_"));
 const [two, five, mixed, tag, scalar, array, hybrid, meta, heavy] = [
@@ -39,6 +40,23 @@ sample(() => {
         return world;
       });
       if (populated.entitySparseSet.dense.length !== 1000) throw Error("populate");
+      const tags = [];
+      const typed = [];
+      const mixedStores = [];
+      for (const schema of componentList) {
+        const fields = Object.keys(schema.schema?.properties ?? {}).filter((key) => key !== "type");
+        if (!fields.length) tags.push(schema);
+        else if (fields.every((key) => schema.primativesSchema?.[key])) typed.push(schema);
+        else mixedStores.push(schema);
+      }
+      for (const [name, schemas, expected] of [
+        ["tagStores", tags, 50],
+        ["typedStores", typed, 220],
+        ["mixedStores", mixedStores, 80],
+      ] as const) {
+        const stores = measure(name, () => schemas.map((schema) => schema.createStore(n)));
+        if (stores.length !== expected || stores.some((store) => !store)) throw Error(name);
+      }
     }
     return { full: new ArrayBuffer(0), delta: new ArrayBuffer(0) };
   }

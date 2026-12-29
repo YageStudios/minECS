@@ -28,14 +28,14 @@ export class BenchDeltaVector extends Schema {
   @type(["float32", 8]) samples: Float32Array;
 }
 @System(BenchPosition, BenchVelocity)
-class Movement extends SystemImpl {
+export class Movement extends SystemImpl {
   run = (w: World, e: number) => {
     w(BenchPosition, e).x += w(BenchVelocity, e).vx;
     w(BenchPosition, e).y += w(BenchVelocity, e).vy;
   };
 }
 @System(BenchHealth)
-class Health extends SystemImpl {
+export class Health extends SystemImpl {
   static depth = 1;
   run = (w: World, e: number) => {
     const hp = w(BenchHealth, e).hp;

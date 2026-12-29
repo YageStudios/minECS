@@ -1,6 +1,7 @@
-import { BenchPosition, BenchVelocity, BenchHealth } from "./components";
+import { BenchPosition, BenchVelocity, BenchHealth, Movement, Health } from "./components";
 import {
   createWorld,
+  getSystem,
   addEntity,
   removeEntity,
   addComponent,
@@ -31,6 +32,7 @@ sample(() => {
   });
   if (generated(BenchPosition, n - 1).y !== (n - 1) * 2) throw Error("numeric constructor");
   const w = measure("world", () => createWorld(n));
+  if (!getSystem(w, Movement) || !getSystem(w, Health)) throw Error("system registration");
   measure("addEntity", () => {
     for (let i = 0; i < n; i++) addEntity(w);
   });

@@ -91,6 +91,35 @@ pub fn run(r: &Registry, n: u32, m: &mut Measurements) -> Result<(Vec<u8>, Vec<u
                 Ok(world)
             })?;
             assert_eq!(populated.entities().len(), 1000);
+
+            let (mut tags, mut typed, mut mixed) = (Vec::new(), Vec::new(), Vec::new());
+            for schema in r.component_list() {
+                if schema.fields.is_empty() {
+                    tags.push(schema);
+                } else if schema
+                    .fields
+                    .iter()
+                    .all(|field| field.kind.numeric().is_some())
+                {
+                    typed.push(schema);
+                } else {
+                    mixed.push(schema);
+                }
+            }
+            for (name, schemas, expected) in [
+                ("tagStores", tags, 50),
+                ("typedStores", typed, 220),
+                ("mixedStores", mixed, 80),
+            ] {
+                let stores = m.time(name, || {
+                    schemas
+                        .into_iter()
+                        .map(|s| Store::new(s, n as usize))
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                assert_eq!(stores.len(), expected);
+                assert!(stores.iter().all(|s| s.capacity() == n as usize));
+            }
         }
         return Ok((Vec::new(), Vec::new()));
     }

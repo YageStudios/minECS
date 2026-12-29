@@ -30,12 +30,18 @@ import {
 } from "../../src/index";
 import { encode, decode } from "./values";
 import { registerMovementComponent } from "./movement";
-import { registerComponent } from "./schema";
+import { component, registerComponent } from "./schema";
 import { describe, registerSystem, type Events, type SystemSpec } from "./systems";
 import { observe } from "./observe";
 import { hashWorldState } from "./state-hash";
 
 type Payload = { mode: "json" | "jsonText" | "binary" | "base64"; data: any };
+
+function lookup<T>(entries: Map<string, T>, key: string, kind: string) {
+  const value = entries.get(key);
+  if (value === undefined) throw new Error(`unknown ${kind}`);
+  return value;
+}
 
 export function runner() {
   const worlds = new Map<string, World>();
@@ -46,8 +52,7 @@ export function runner() {
   const events: Events = [];
   const id = (ref: number | string) => {
     if (typeof ref === "number") return ref;
-    if (!names.has(ref)) throw new Error(`unknown entity ${ref}`);
-    return names.get(ref)!;
+    return lookup(names, ref, `entity ${ref}`);
   };
   const save = (name: string, payload: Payload) => {
     payloads.set(name, payload);
@@ -56,18 +61,14 @@ export function runner() {
 
   function execute(op: Record<string, any>) {
     const key = op.world ?? "main";
-    const w = worlds.get(key)!;
-    const C = getComponentByType(op.component)!;
-    const accessor = () => w(C, id(op.entity)) as any;
-    const query = () => defineQuery(op.components.map((name: string) => getComponentByType(name)!));
     switch (op.op) {
       case "registerComponent":
         if (op.generated) registerMovementComponent(op.name);
         else registerComponent(op.name, op.fields, op.category);
-        break;
+        return null;
       case "registerSystem":
         systems.set(op.name, registerSystem(op as SystemSpec, events));
-        break;
+        return null;
       case "createWorld":
         worlds.set(
           key,
@@ -76,7 +77,31 @@ export function runner() {
             systems: op.systems?.map((n: string) => systems.get(n)),
           }),
         );
-        break;
+        return null;
+      case "resetDelta":
+        lookup(serializers, op.serializer, "serializer").reset();
+        return null;
+      case "generateDelta": {
+        const s = lookup(serializers, op.serializer, "serializer");
+        const bytes = op.view ? s.serializeView(8) : new Uint8Array(s.serialize());
+        return save(op.as, { mode: "binary", data: Base64.fromUint8Array(bytes) });
+      }
+      case "deserializeWorld": {
+        const { mode, data } = op.payload ?? lookup(payloads, op.from, "payload");
+        let input = data;
+        if (mode === "binary") input = Base64.toUint8Array(data);
+        if (mode === "json" && op.payload) input = decode(data);
+        if (mode === "jsonText") input = JSON.parse(data);
+        worlds.set(key, deserializeWorld(input, worlds.get(key)));
+        return null;
+      }
+    }
+
+    const w = lookup(worlds, key, "world");
+    const accessor = () => w(component(op.component), id(op.entity)) as any;
+    const query = () => defineQuery(op.components.map(component));
+    const instance = () => getSystem(w, lookup(systems, op.name, "system"));
+    switch (op.op) {
       case "deleteWorld":
         deleteWorld(w);
         worlds.delete(key);
@@ -92,17 +117,17 @@ export function runner() {
       case "entityExists":
         return entityExists(w, id(op.entity));
       case "isComponentRegistered":
-        return isComponentRegistered(w, C);
+        return isComponentRegistered(w, component(op.component));
       case "hasComponent":
-        return hasComponent(w, C, id(op.entity));
+        return hasComponent(w, component(op.component), id(op.entity));
       case "addComponent":
-        addComponent(w, C, id(op.entity), decode(op.data), op.reset);
+        addComponent(w, component(op.component), id(op.entity), decode(op.data), op.reset);
         break;
       case "removeComponent":
-        removeComponent(w, C, id(op.entity));
+        removeComponent(w, component(op.component), id(op.entity));
         break;
       case "disableComponent":
-        disableComponent(w, C, id(op.entity));
+        disableComponent(w, component(op.component), id(op.entity));
         break;
       case "get":
         return encode(accessor()[op.field]);
@@ -115,13 +140,11 @@ export function runner() {
         accessor()[op.field][op.index] = decode(op.value);
         break;
       case "copy":
-        accessor()[op.field] = (w(getComponentByType(op.source.component)!, id(op.source.entity)) as any)[
-          op.source.field
-        ];
+        accessor()[op.field] = (w(component(op.source.component), id(op.source.entity)) as any)[op.source.field];
         break;
       case "sum": {
         const a = accessor();
-        const b = w(C, id(op.other)) as any;
+        const b = w(component(op.component), id(op.other)) as any;
         a[op.field] += b[op.field];
         break;
       }
@@ -137,7 +160,7 @@ export function runner() {
         return [...members];
       }
       case "getSystem": {
-        const system = getSystem(w, systems.get(op.name)!);
+        const system = instance();
         return system ? describe(system) : null;
       }
       case "getSystemsByType": {
@@ -146,7 +169,7 @@ export function runner() {
         return groups.map((group) => group.map(describe));
       }
       case "systemQuery": {
-        const system = getSystem(w, systems.get(op.name)!);
+        const system = instance();
         return [...system.query(w)];
       }
       case "nullableTypedColumns": {
@@ -162,7 +185,7 @@ export function runner() {
         return fields;
       }
       case "runSystem":
-        getSystem(w, systems.get(op.name)!).runAll(w);
+        instance().runAll(w);
         break;
       case "setFrame":
         w.frame = decode(op.value);
@@ -180,7 +203,7 @@ export function runner() {
         clearWorldTiming(w);
         break;
       case "snapshot": {
-        if (op.component) return encode(snapshot(w, C, id(op.entity)));
+        if (op.component) return encode(snapshot(w, component(op.component), id(op.entity)));
         if (op.entity !== undefined) return encode(snapshot(w, id(op.entity)));
         return encode(snapshot(w));
       }
@@ -198,25 +221,8 @@ export function runner() {
       case "createDeltaSerializer":
         serializers.set(op.as, createDeltaSerializer(w));
         break;
-      case "resetDelta":
-        serializers.get(op.serializer)!.reset();
-        break;
-      case "generateDelta": {
-        const s = serializers.get(op.serializer)!;
-        const bytes = op.view ? s.serializeView(8) : new Uint8Array(s.serialize());
-        return save(op.as, { mode: "binary", data: Base64.fromUint8Array(bytes) });
-      }
-      case "deserializeWorld": {
-        const { mode, data } = op.payload ?? payloads.get(op.from)!;
-        let input = data;
-        if (mode === "binary") input = Base64.toUint8Array(data);
-        if (mode === "json" && op.payload) input = decode(data);
-        if (mode === "jsonText") input = JSON.parse(data);
-        worlds.set(key, deserializeWorld(input, w));
-        break;
-      }
       case "applyDelta":
-        applyDelta(Base64.toUint8Array((op.payload ?? payloads.get(op.from)!).data), w);
+        applyDelta(Base64.toUint8Array((op.payload ?? lookup(payloads, op.from, "payload")).data), w);
         break;
       default:
         throw new Error(`unknown operation ${op.op}`);

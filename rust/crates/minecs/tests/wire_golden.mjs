@@ -64,7 +64,10 @@ first.v = [0, 0.1, -Infinity];
 first.small = -32000;
 first.flag = true;
 const node = { value: 7 };
-first.graph = { node, tail: [node, , undefined, null, -0, 8n] };
+// Position 1 must be a hole, distinct from the explicit undefined at 2.
+const tail = [node, undefined, undefined, null, -0, 8n];
+delete tail[1];
+first.graph = { node, tail };
 world(Data, 1).graph = [node, new Uint32Array([0xffffffff, 31])];
 world(Data, 2).graph = { date: new Date(123456), things: new Map([[node, new Set([1, 2])]]) };
 const cycle = {};

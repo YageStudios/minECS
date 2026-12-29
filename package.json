@@ -18,6 +18,7 @@
     "build:watch": "nodemon --watch src --exec \"npm run build\" --ext ts",
     "tsc": "tsc --noEmit",
     "test": "vitest",
+    "lint:parity": "eslint --config parity/eslint.config.mjs --max-warnings=0 parity rust/*.mjs rust/crates/minecs/tests/*.mjs && tsc -p parity/tsconfig.json",
     "test:ts": "vitest run",
     "build:rust": "cargo build --locked --manifest-path rust/Cargo.toml --workspace --release",
     "test:rust": "cargo test --locked --manifest-path rust/Cargo.toml --workspace",
@@ -41,11 +42,13 @@
     "pretty": "prettier --write \"./**/*.{js,jsx,json,ts}\""
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.2",
     "@rollup/pluginutils": "^5.3.0",
     "@types/lodash": "^4.17.23",
     "@typescript-eslint/eslint-plugin": "^8.54.0",
     "@typescript-eslint/parser": "^8.54.0",
     "@vitest/coverage-v8": "^4.0.18",
+    "esbuild": "^0.27.3",
     "eslint": "^9.39.2",
     "eslint-plugin-unused-imports": "^4.3.0",
     "nodemon": "^3.1.11",

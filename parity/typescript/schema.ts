@@ -1,4 +1,4 @@
-import { Component, Schema, defaultValue, nullable, required, type } from "../../src/index";
+import { Component, Schema, defaultValue, getComponentByType, nullable, required, type } from "../../src/index";
 import { decode } from "./values";
 
 interface Field {
@@ -47,4 +47,10 @@ export function registerComponent(name: string, fields: Fields = {}, category = 
   const C = schema(name, fields);
   Component(name, category)(C);
   return C;
+}
+
+export function component(name: string) {
+  const result = getComponentByType(name);
+  if (!result) throw new Error(`unknown trace component ${name}`);
+  return result;
 }

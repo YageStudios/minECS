@@ -30,7 +30,11 @@ sample(() => {
         addComponent(game, BenchVelocity, eid, { vx: 1, vy: -1 });
         spawned.push(eid);
       }
-      for (let j = 0; j < 30; j++) removeEntity(game, spawned.shift()!);
+      for (let j = 0; j < 30; j++) {
+        const eid = spawned.shift();
+        if (eid === undefined) throw Error("spawn queue empty");
+        removeEntity(game, eid);
+      }
       stepWorld(game);
     }
   });

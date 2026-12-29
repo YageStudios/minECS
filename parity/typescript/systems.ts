@@ -4,13 +4,13 @@ import {
   defineQuery,
   DrawSystemImpl,
   entityExists,
-  getComponentByType,
   removeComponent,
   removeEntity,
   System,
   SystemImpl,
   type World,
 } from "../../src/index";
+import { component } from "./schema";
 import { decode } from "./values";
 
 interface Action {
@@ -50,25 +50,25 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       if (action.ifEntity !== undefined && action.ifEntity !== eid) continue;
       if (action.ifFrame !== undefined && action.ifFrame !== w.frame) continue;
       const entity = action.entity ?? eid;
-      const C = getComponentByType(action.component)!;
+      const target = () => component(action.component);
       switch (action.op) {
         case "spawn":
-          addComponent(w, C, addEntity(w), decode(action.data));
+          addComponent(w, target(), addEntity(w), decode(action.data));
           break;
         case "addComponent":
-          addComponent(w, C, entity, decode(action.data));
+          addComponent(w, target(), entity, decode(action.data));
           break;
         case "removeComponent":
-          removeComponent(w, C, entity);
+          removeComponent(w, target(), entity);
           break;
         case "removeEntity":
           removeEntity(w, entity);
           break;
         case "increment":
-          (w(C, entity) as any)[action.field] += action.value;
+          (w(target(), entity) as any)[action.field] += action.value;
           break;
         case "query": {
-          const q = defineQuery(action.components.map((n) => getComponentByType(n)!));
+          const q = defineQuery(action.components.map(component));
           events.push([name, "query", [...q(w)]]);
           break;
         }
@@ -94,10 +94,10 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       cleanup(w: World, eid: number) {
         events.push([name, "cleanup", eid]);
         if (spec.implementation === "owned") {
-          const { owned } = w(getComponentByType("Owned")!, eid) as { owned: number[] };
+          const { owned } = w(component("Owned"), eid) as { owned: number[] };
           for (const child of owned) {
             if (!entityExists(w, child)) continue;
-            const relation = w(getComponentByType("Owner")!, child) as { owner: number | null };
+            const relation = w(component("Owner"), child) as { owner: number | null };
             relation.owner = null;
           }
         }
@@ -113,8 +113,8 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       run(w: World, eid: number) {
         events.push([name, "run", eid]);
         if (spec.implementation === "movement") {
-          const position = w(getComponentByType("Position")!, eid) as { x: number; y: number };
-          const velocity = w(getComponentByType("Velocity")!, eid) as { x: number; y: number };
+          const position = w(component("Position"), eid) as { x: number; y: number };
+          const velocity = w(component("Velocity"), eid) as { x: number; y: number };
           position.x += velocity.x;
           position.y += velocity.y;
         }
@@ -122,7 +122,7 @@ export function registerSystem(spec: SystemSpec, events: Events) {
       }
     },
   }[name];
-  System(spec.category ?? 0, ...components.map((n) => getComponentByType(n)!))(S);
+  System(spec.category ?? 0, ...components.map(component))(S);
   return S;
 }
 
